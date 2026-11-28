@@ -1,0 +1,12 @@
+{
+  "account_id": "82b86c81-e251-475d-8987-43baf2ead3c6",
+  "allocation": 5000,
+  "bot": "volatile",
+  "cash": 5000.0,
+  "created": "2026-11-28T20:46:03+00:00",
+  "holdings": {},
+  "pending_flow": 0.0,
+  "pending_note": "",
+  "seen": [],
+  "segment": 1
+}
