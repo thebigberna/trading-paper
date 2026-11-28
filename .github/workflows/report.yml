@@ -23,8 +23,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Scrivi il rapporto
         env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_SECRET }}
         run: python -m bot.report | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Salva il rapporto e apri una issue per discuterlo
         id: save

@@ -31,8 +31,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Esegui il bot
         env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_SECRET }}
         run: |
           set +e  # se un bot si ferma per errore, l'altro gira comunque
           flag=""; [ "${{ inputs.dry_run }}" = "true" ] && flag="--dry-run"

@@ -24,20 +24,20 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Calcola il backtest
         env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_SECRET }}
         run: |
           python -m bot.backtest --start "${{ inputs.start }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Backtest del bot di giornata (dati a 5 minuti, conto del bot mensile)
         env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_SECRET }}
         run: |
           python -m bot.intraday backtest --start "${{ inputs.intraday_start }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Backtest del bot volatile (crypto ed ETF a leva)
         env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_SECRET }}
         run: |
           python -m bot.volatile backtest --start 2021-01-01 >> "$GITHUB_STEP_SUMMARY"
       - name: Salva il risultato
