@@ -1,10 +1,26 @@
-"""Piccolo client per le API REST di Alpaca (solo quello che serve al bot)."""
+"""Piccolo client per le API REST di Alpaca (solo quello che serve ai bot).
+
+Tutti i bot condividono UN conto paper. Per questo qui non esistono funzioni
+"chiudi tutto" o "cancella tutti gli ordini": ogni bot tocca solo i propri ordini,
+riconoscibili dall'etichetta (client_order_id) che inizia con il nome del bot.
+"""
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import requests
 
 from .config import DATA_URL, Credentials
+
+
+def fmt_qty(qty: float) -> str:
+    return f"{qty:.9f}".rstrip("0").rstrip(".") or "0"
+
+
+def norm_symbol(symbol: str) -> str:
+    """Alpaca scrive le crypto 'BTC/USD' negli ordini e 'BTCUSD' nelle posizioni: uso sempre 'BTC/USD'."""
+    if "/" not in symbol and symbol.endswith("USD") and len(symbol) > 4 and symbol not in ("BUSD",):
+        return symbol[:-3] + "/USD"
+    return symbol
 
 
 class Alpaca:
@@ -25,54 +41,61 @@ class Alpaca:
         r.raise_for_status()
         return r.json()
 
+    # ---------- conto ----------
+
     def clock(self):
         return self._get(f"{self.c.base_url}/v2/clock")
 
     def account(self):
         return self._get(f"{self.c.base_url}/v2/account")
 
-    def positions(self) -> dict:
-        data = self._get(f"{self.c.base_url}/v2/positions")
-        return {p["symbol"]: float(p["market_value"]) for p in data}
-
     def positions_detail(self) -> dict:
+        """Posizioni TOTALI del conto (di tutti i bot): simbolo -> qty, prezzo, valore."""
         data = self._get(f"{self.c.base_url}/v2/positions")
-        return {p["symbol"]: {"qty": float(p["qty"]), "price": float(p["current_price"]),
-                              "value": float(p["market_value"])} for p in data}
+        return {norm_symbol(p["symbol"]): {"qty": float(p["qty"]), "price": float(p["current_price"]),
+                                           "value": float(p["market_value"])} for p in data}
 
-    def open_orders(self):
-        return self._get(f"{self.c.base_url}/v2/orders", status="open")
+    # ---------- ordini ----------
 
-    def closed_orders(self, after: str):
-        return self._get(f"{self.c.base_url}/v2/orders", status="closed", after=after, limit=500)
+    def orders(self, status: str, after: str | None = None):
+        params = {"status": status, "nested": "true", "limit": 500, "direction": "asc"}
+        if after:
+            params["after"] = after
+        return self._get(f"{self.c.base_url}/v2/orders", **params)
+
+    def get_order(self, order_id: str):
+        return self._get(f"{self.c.base_url}/v2/orders/{order_id}")
 
     def cancel_order(self, order_id: str):
         r = self.s.delete(f"{self.c.base_url}/v2/orders/{order_id}", timeout=30)
         if r.status_code not in (200, 204, 404, 422):
             r.raise_for_status()
 
-    def submit_stop(self, symbol: str, qty: float, stop: float, client_id: str):
-        """Ordine di vendita che scatta da solo sul server di Alpaca se il prezzo scende a `stop`.
-        Con le azioni frazionarie Alpaca accetta solo ordini validi per la giornata: per questo
-        il bot lo rinnova a ogni esecuzione."""
-        body = {"symbol": symbol, "side": "sell", "type": "stop", "time_in_force": "day",
-                "qty": f"{qty:.9f}".rstrip("0").rstrip("."), "stop_price": f"{stop:.2f}",
-                "client_order_id": client_id}
+    def submit(self, symbol: str, side: str, client_id: str, qty: float | None = None,
+               notional: float | None = None, type: str = "market", tif: str = "day",
+               stop_price: float | None = None, limit_price: float | None = None):
+        body = {"symbol": symbol, "side": side, "type": type, "time_in_force": tif,
+                "client_order_id": client_id[:128]}
+        if notional is not None:
+            body["notional"] = f"{notional:.2f}"
+        else:
+            body["qty"] = fmt_qty(qty)
+        if stop_price is not None:
+            body["stop_price"] = f"{stop_price:.2f}"
+        if limit_price is not None:
+            body["limit_price"] = f"{limit_price:.2f}"
         r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
         r.raise_for_status()
         return r.json()
 
-    def submit(self, symbol: str, side: str, notional: float):
-        body = {"symbol": symbol, "side": side, "type": "market", "time_in_force": "day",
-                "notional": f"{notional:.2f}"}
-        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
-        r.raise_for_status()
-        return r.json()
+    # ---------- prezzi ----------
 
-    def close_position(self, symbol: str):
-        r = self.s.delete(f"{self.c.base_url}/v2/positions/{symbol}", timeout=30)
-        r.raise_for_status()
-        return r.json()
+    def latest_prices(self, symbols, crypto: bool = False) -> dict:
+        if crypto:
+            data = self._get(f"{DATA_URL}/v1beta3/crypto/us/latest/trades", symbols=",".join(symbols))
+        else:
+            data = self._get(f"{DATA_URL}/v2/stocks/trades/latest", symbols=",".join(symbols), feed="iex")
+        return {s: float(t["p"]) for s, t in (data.get("trades") or {}).items()}
 
     def bars(self, symbols, timeframe: str, start: datetime, end: datetime | None = None,
              feed: str | None = None, crypto: bool = False) -> pd.DataFrame:
@@ -121,47 +144,3 @@ class Alpaca:
         out = df.pivot_table(index="date", columns="symbol", values="close", aggfunc="last")
         out.index = pd.to_datetime(out.index)
         return out.sort_index()
-
-    def submit_entry_with_stop(self, symbol: str, qty: int, stop: float, client_id: str):
-        """Acquisto a mercato con stop già agganciato (ordine OTO): lo stop vive sul server di Alpaca."""
-        body = {"symbol": symbol, "side": "buy", "type": "market", "time_in_force": "day",
-                "qty": str(int(qty)), "order_class": "oto",
-                "stop_loss": {"stop_price": f"{stop:.2f}"}, "client_order_id": client_id}
-        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
-        r.raise_for_status()
-        return r.json()
-
-    def cancel_all_orders(self):
-        r = self.s.delete(f"{self.c.base_url}/v2/orders", timeout=30)
-        if r.status_code not in (200, 207, 204):
-            r.raise_for_status()
-
-    def close_all_positions(self):
-        r = self.s.delete(f"{self.c.base_url}/v2/positions", params={"cancel_orders": "true"}, timeout=30)
-        if r.status_code not in (200, 207, 204):
-            r.raise_for_status()
-        return r.json() if r.content else []
-
-    # ---------- crypto ----------
-    # Alpaca scrive i simboli crypto come "BTC/USD" negli ordini e nei dati, "BTCUSD" nelle posizioni.
-
-    def submit_crypto(self, symbol: str, side: str, notional: float | None = None, qty: float | None = None):
-        body = {"symbol": symbol, "side": side, "type": "market", "time_in_force": "gtc"}
-        if notional is not None:
-            body["notional"] = f"{notional:.2f}"
-        else:
-            body["qty"] = f"{qty:.9f}".rstrip("0").rstrip(".")
-        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
-        r.raise_for_status()
-        return r.json()
-
-    def submit_crypto_stop(self, symbol: str, qty: float, stop: float, client_id: str):
-        """Per le crypto Alpaca accetta lo stop solo come stop-limit: il limite è il 2% sotto lo stop,
-        così in un crollo veloce l'ordine ha margine per essere eseguito."""
-        body = {"symbol": symbol, "side": "sell", "type": "stop_limit", "time_in_force": "gtc",
-                "qty": f"{qty:.9f}".rstrip("0").rstrip("."),
-                "stop_price": f"{stop:.2f}", "limit_price": f"{stop * 0.98:.2f}",
-                "client_order_id": client_id}
-        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
-        r.raise_for_status()
-        return r.json()

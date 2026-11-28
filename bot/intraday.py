@@ -5,7 +5,7 @@ Regola, ogni giorno di borsa (orari di New York):
 2. Dalle 10:00 alle 15:00, a ogni controllo: se il prezzo ha superato il massimo, compra
    e aggancia subito uno stop sul minimo del range. Lo stop vive sul server di Alpaca,
    quindi scatta anche tra un controllo e l'altro.
-3. Al massimo un acquisto per ETF al giorno, e solo con il budget assegnato (niente leva).
+3. Al massimo un acquisto per ETF al giorno, e solo con la quota del bot (niente leva).
 4. Dalle 15:30 chiude tutto: di notte non tiene niente.
 
 Due versioni identiche che cambiano solo la frequenza dei controlli: ogni 15 minuti e ogni ora.
@@ -16,7 +16,6 @@ Uso:
     python -m bot.intraday backtest --start 2024-01-01
 """
 import argparse
-import csv
 import json
 import math
 from dataclasses import dataclass, replace
@@ -37,7 +36,7 @@ class IntradayParams:
     range_minutes: int = 30          # durata del range di apertura
     last_entry: dtime = dtime(15, 0)  # dopo quest'ora niente nuovi acquisti
     closeout: dtime = dtime(15, 30)   # da quest'ora si chiude tutto
-    budget_usd: float = 3000.0       # capitale "finto-reale" usato dal bot, anche se il conto paper ne ha di più
+    budget_usd: float = 10000.0      # quota del bot nel backtest (sul conto: config.ALLOCATIONS)
     cost_bps: float = 5.0            # spread + slittamento per ogni acquisto o vendita
     check_minutes: int = 15          # ogni quanto controlla (per il backtest)
     check_offset: int = 0            # minuto del primo controllo nell'ora (per il backtest)
@@ -177,27 +176,15 @@ def intraday_table(bars: pd.DataFrame) -> str:
     return "\n".join(rows)
 
 
-# ---------- esecuzione sul conto paper ----------
-
-def _append(path: Path, header, row):
-    new = not path.exists()
-    with path.open("a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(header)
-        w.writerow(row)
-
+# ---------- esecuzione sul conto paper (sottoconto del bot) ----------
 
 def run(profile: str, dry_run: bool):
     from .alpaca import Alpaca
-    from .config import load_credentials
+    from .config import ALLOCATIONS, load_credentials
+    from .ledger import Ledger
 
     p = PROFILES[profile]
-    folder = ROOT / "data" / f"intraday-{profile}"
-    folder.mkdir(parents=True, exist_ok=True)
-    state_file, journal, trades_file = folder / "state.json", folder / "journal.csv", folder / "trades.csv"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
-
+    bot = f"giornata-{profile}"
     api = Alpaca(load_credentials())
     print(f"Bot di giornata {profile} —", "PAPER (simulato)" if api.is_paper else "REALE")
     clock = api.clock()
@@ -206,37 +193,46 @@ def run(profile: str, dry_run: bool):
         return
     now = datetime.fromisoformat(clock["timestamp"].replace("Z", "+00:00")).astimezone(NY)
     today = now.date().isoformat()
-    acct = api.account()
-    equity = float(acct["equity"])
-    state.setdefault("start_equity", equity)
-    state.setdefault("start_date", today)
+
+    L = Ledger.load(bot)
+    state_file = L.folder / "state.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    L.sync_allocation(ALLOCATIONS[bot])
+    L.apply_fills(api)
+    L.check_consistency(api, api.account())
+
+    def sell_everything(reason: str):
+        L.cancel_own(api)  # tolgo i miei stop, altrimenti bloccano la vendita
+        real = api.positions_detail()
+        sent = []
+        for sym in list(L.holdings):
+            qty = L.sellable(sym, real.get(sym, {}).get("qty", 0))
+            if qty > 0:
+                try:
+                    sent.append(api.submit(sym, "sell", L.client_id(reason, sym), qty=qty)["id"])
+                except Exception as e:
+                    print(f"  vendita rifiutata {sym}: {e}")
+        L.wait_and_apply(api, sent)
 
     if state.get("date") != today:
-        if api.positions() and not dry_run:
-            api.close_all_positions()  # non dovrebbe succedere: posizioni rimaste dalla sera prima
-            _append(trades_file, ["date", "symbol", "side", "qty", "price", "note"],
-                    [today, "*", "sell", "", "", "chiusura ritardata di posizioni del giorno prima"])
-        state.update(date=today, entered=[], day_start_equity=equity)
+        if L.holdings and not dry_run:
+            sell_everything("late")  # non dovrebbe succedere: posizioni rimaste dalla sera prima
+        state = {"date": today, "entered": []}
 
     if now.time() >= p.closeout:
-        if not dry_run:
-            api.close_all_positions()
-            if state.get("last_journal_date") != today:
-                import time as _t
-                _t.sleep(5)
-                equity = float(api.account()["equity"])
-                budget_value = p.budget_usd + equity - state["start_equity"]
-                _append(journal, ["date", "equity", "day_pnl", "budget_value"],
-                        [today, f"{equity:.2f}", f"{equity - state['day_start_equity']:.2f}", f"{budget_value:.2f}"])
-                state["last_journal_date"] = today
+        if not dry_run and (L.holdings or not state.get("journal_done")):
+            sell_everything("close")
+            prices = api.latest_prices(list(p.symbols))
+            L.write_journal(today, prices, note=f"operazioni oggi: {', '.join(state['entered']) or 'nessuna'}")
+            state["journal_done"] = True
         print(f"{now:%H:%M} New York: chiusura di giornata.")
     elif p.range_end <= now.time() < p.last_entry:
         start = now.replace(hour=9, minute=30, second=0, microsecond=0).astimezone(timezone.utc)
         bars = api.bars(p.symbols, "5Min", start, end=datetime.now(timezone.utc), feed="iex")
         bars["time"] = bars["time"].dt.tz_convert(NY)
-        held = api.positions()
+        budget_per_symbol = L.allocation / len(p.symbols)
         for sym in p.symbols:
-            if sym in state["entered"] or sym in held:
+            if sym in state["entered"] or L.holdings.get(sym):
                 continue
             g = bars[bars.symbol == sym].reset_index(drop=True)
             rng = opening_range(g, p)
@@ -244,19 +240,30 @@ def run(profile: str, dry_run: bool):
                 continue
             high, low = rng
             price = float(g["close"].iloc[-1])
-            qty = shares_for(price, p)
+            qty = math.floor(min(budget_per_symbol, L.cash * 0.995) / price)
             print(f"  {sym}: prezzo {price:.2f}, range {low:.2f}-{high:.2f}")
-            if price > high and qty >= 1:
-                if dry_run:
-                    print(f"  [prova] comprerei {qty} {sym} con stop a {low:.2f}")
-                    continue
-                res = api.submit_entry_with_stop(sym, qty, low, f"orb-{profile}-{sym}-{today}")
-                state["entered"].append(sym)
-                _append(trades_file, ["date", "symbol", "side", "qty", "price", "note"],
-                        [today, sym, "buy", qty, f"{price:.2f}", f"stop {low:.2f}, ordine {res.get('id', '')}"])
+            if price <= high or qty < 1:
+                continue
+            if dry_run:
+                print(f"  [prova] comprerei {qty} {sym} con stop a {low:.2f}")
+                continue
+            try:
+                o = api.submit(sym, "buy", L.client_id("buy", sym), qty=qty)
+            except Exception as e:
+                print(f"  acquisto rifiutato {sym}: {e}")
+                continue
+            state["entered"].append(sym)
+            L.wait_and_apply(api, [o["id"]])
+            got = L.holdings.get(sym, 0)
+            if got > 0:  # stop sul minimo del range, sul server di Alpaca
+                try:
+                    api.submit(sym, "sell", L.client_id("stop", sym), qty=got, type="stop", stop_price=low)
+                except Exception as e:
+                    print(f"  stop rifiutato {sym}: {e}")
     else:
         print(f"{now:%H:%M} New York: fuori dalla finestra di acquisto.")
     if not dry_run:
+        L.save()
         state_file.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
 
@@ -278,7 +285,7 @@ def main():
         start = datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc)
         bars = api.bars(PROFILES["15m"].symbols, "5Min", start)
         text = (f"# Backtest bot di giornata (dal {args.start})\n\n" + intraday_table(bars) +
-                "\n\nCosti ipotizzati: 5 punti base per ogni acquisto o vendita. Budget 3.000 $.\n")
+                "\n\nCosti ipotizzati: 5 punti base per ogni acquisto o vendita. Quota 10.000 $.\n")
         (ROOT / "data" / "intraday-backtest.md").write_text(text)
         print(text)
 

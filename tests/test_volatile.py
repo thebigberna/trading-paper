@@ -4,7 +4,8 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 
-from bot.volatile import PARAMS, backtest_text, plan, simulate, target_weights, to_order_symbol
+from bot.alpaca import norm_symbol as to_order_symbol
+from bot.volatile import PARAMS, backtest_text, plan, simulate, target_weights
 
 
 def crypto_closes(days=300, seed=1):
@@ -42,7 +43,7 @@ class VolatileTest(unittest.TestCase):
         with_stop, no_stop = simulate(c, PARAMS), simulate(c, replace(PARAMS, stop_pct=None))
         self.assertGreaterEqual(with_stop.iloc[-1], no_stop.iloc[-1])
         self.assertEqual(with_stop.iloc[-1], with_stop.iloc[-10])  # dopo il crollo è in liquidità
-        self.assertGreater(with_stop.iloc[-1], 1000 * 0.9 * 2 * 0.8)  # ha tenuto gran parte del guadagno
+        self.assertGreater(with_stop.iloc[-1], 5000 * 0.9 * 2 * 0.8)  # ha tenuto gran parte del guadagno
 
     def test_symbols_and_report(self):
         self.assertEqual(to_order_symbol("BTCUSD"), "BTC/USD")

@@ -20,12 +20,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 SITE = ROOT / "site"
 
-# nome, cartella journal, colonna valore, file operazioni, colore
+# nome, cartella in data/, colore
 BOTS = [
-    ("Mensile (ETF + stop)", "journal.csv", "equity", "trades.csv", "#2563eb"),
-    ("Giornata, ogni 15 minuti", "intraday-15m/journal.csv", "budget_value", "intraday-15m/trades.csv", "#d97706"),
-    ("Giornata, ogni ora", "intraday-1h/journal.csv", "budget_value", "intraday-1h/trades.csv", "#7c3aed"),
-    ("Volatile (crypto)", "volatile/journal.csv", "budget_value", "volatile/trades.csv", "#dc2626"),
+    ("Mensile (ETF + Europa + stop)", "mensile", "#2563eb"),
+    ("Momentum (esempio Lumibot)", "momentum", "#059669"),
+    ("Giornata, ogni 15 minuti", "giornata-15m", "#d97706"),
+    ("Giornata, ogni ora", "giornata-1h", "#7c3aed"),
+    ("Volatile (crypto)", "volatile", "#dc2626"),
 ]
 SPY_COLOR = "#6b7280"
 
@@ -37,22 +38,35 @@ def _read(path: Path) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-def load(data: Path = DATA) -> list:
+def growth_index(j: pd.DataFrame) -> pd.Series:
+    """Crescita di 1 $ nel tempo, senza contare versamenti e ripartenze come guadagni o perdite."""
+    if j.empty or "value" not in j:
+        return pd.Series(dtype=float)
+    j = j.assign(date=pd.to_datetime(j["date"])).sort_values("date")
+    v = pd.to_numeric(j["value"], errors="coerce")
+    flow = pd.to_numeric(j["flow"], errors="coerce").fillna(0) if "flow" in j else 0.0
+    seg = j["segment"] if "segment" in j else pd.Series(1, index=j.index)
+    prev = v.shift(1)
+    r = ((v - flow) / prev - 1).where((seg == seg.shift(1)) & (prev > 0), 0.0).fillna(0.0)
+    return pd.Series((1 + r).cumprod().values, index=j["date"].values)
+
+
+def load(data: Path = DATA):
     bots = []
-    for name, jfile, col, tfile, color in BOTS:
-        j, t = _read(data / jfile), _read(data / tfile)
-        series = pd.Series(dtype=float)
-        if not j.empty and col in j:
-            series = pd.Series(pd.to_numeric(j[col], errors="coerce").values,
-                               index=pd.to_datetime(j["date"])).dropna().sort_index()
-        positions = {}
-        if not j.empty and "positions" in j and isinstance(j["positions"].iloc[-1], str):
+    for name, folder, color in BOTS:
+        j, t = _read(data / folder / "journal.csv"), _read(data / folder / "trades.csv")
+        idx = growth_index(j)
+        positions, value, restarts = {}, None, 0
+        if not j.empty:
+            value = float(j["value"].iloc[-1])
+            restarts = int(pd.to_numeric(j.get("segment", 1), errors="coerce").max() or 1) - 1
             try:
                 positions = json.loads(j["positions"].iloc[-1])
-            except ValueError:
+            except (ValueError, TypeError, KeyError):
                 pass
-        bots.append({"name": name, "series": series, "trades": t, "positions": positions, "color": color})
-    monthly = _read(data / "journal.csv")
+        bots.append({"name": name, "series": idx, "value": value, "trades": t, "positions": positions,
+                     "color": color, "restarts": restarts})
+    monthly = _read(data / "mensile" / "journal.csv")
     spy = pd.Series(dtype=float)
     if not monthly.empty and "spy" in monthly:
         spy = pd.Series(pd.to_numeric(monthly["spy"], errors="coerce").values,
@@ -63,7 +77,7 @@ def load(data: Path = DATA) -> list:
 def summary(s: pd.Series) -> dict:
     if len(s) == 0:
         return {}
-    out = {"value": s.iloc[-1], "total": s.iloc[-1] / s.iloc[0] - 1, "dd": (s / s.cummax() - 1).min(),
+    out = {"total": s.iloc[-1] / s.iloc[0] - 1, "dd": (s / s.cummax() - 1).min(),
            "since": s.index[0].date().isoformat()}
     ago = s[s.index <= s.index[-1] - pd.Timedelta(days=30)]
     out["m30"] = s.iloc[-1] / ago.iloc[-1] - 1 if len(ago) else None
@@ -117,19 +131,14 @@ def recent_trades(bots: list, n=15) -> list:
         t = b["trades"]
         if t.empty:
             continue
-        datecol = "date" if "date" in t else "time"
         for _, r in t.tail(n).iterrows():
-            amount = r.get("usd", "")
-            if amount == "" or pd.isna(amount):
-                amount = f"{r.get('qty', '')} quote" if "qty" in t else ""
-            else:
-                amount = f"{float(amount):,.2f} $"
-            rows.append((str(r[datecol])[:16], b["name"], str(r.get("symbol", "")),
-                         str(r.get("side", "")), amount))
+            kind = "stop" if str(r.get("kind", "")) == "stop" else str(r.get("side", ""))
+            rows.append((str(r.get("time", ""))[:16], b["name"], str(r.get("symbol", "")), kind,
+                         f"{float(r.get('usd', 0)):,.2f} $"))
     return sorted(rows, reverse=True)[:n]
 
 
-SIDE = {"buy": "acquisto", "sell": "vendita", "sell_all": "vendita totale", "stop": "stop scattato"}
+SIDE = {"buy": "acquisto", "sell": "vendita", "stop": "stop scattato"}
 
 
 def build(data: Path = DATA, now: datetime | None = None) -> str:
@@ -139,13 +148,14 @@ def build(data: Path = DATA, now: datetime | None = None) -> str:
     for b in bots:
         s = summary(b["series"])
         if s:
-            lines.append((b["name"], b["series"] / b["series"].iloc[0] - 1, b["color"]))
+            lines.append((b["name"], b["series"] - 1, b["color"]))
             body = (f'<div class="big">{pct(s["total"])}</div>'
                     f'<dl><dt>Ultimi 30 giorni</dt><dd>{pct(s["m30"])}</dd>'
                     f'<dt>Perdita massima</dt><dd>{pct(s["dd"])}</dd>'
-                    f'<dt>Valore</dt><dd>{s["value"]:,.2f} $</dd>'
+                    f'<dt>Valore</dt><dd>{b["value"]:,.2f} $</dd>'
                     f'<dt>Operazioni</dt><dd>{len(b["trades"])}</dd>'
-                    f'<dt>Dal</dt><dd>{s["since"]}</dd></dl>')
+                    f'<dt>Dal</dt><dd>{s["since"]}</dd>'
+                    + (f'<dt>Ripartenze</dt><dd>{b["restarts"]}</dd>' if b["restarts"] else "") + '</dl>')
         else:
             body = '<p class="empty">Ancora nessun dato.</p>'
         pos = ", ".join(f"{html.escape(k)} {v:,.0f} $" for k, v in b["positions"].items()) or "solo liquidità"
@@ -171,7 +181,7 @@ def build(data: Path = DATA, now: datetime | None = None) -> str:
 @media (prefers-color-scheme:dark){{:root{{--bg:#151514;--card:#1f1f1d;--text:#ececea;--muted:#a3a39d;--line:#33332f}}}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}}
 main{{max-width:1040px;margin:0 auto;padding:20px 16px 40px}}h1{{font-size:22px;margin:0 0 4px}}
-.sub{{color:var(--muted);margin:0 0 20px}}.grid4{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}}
+.sub{{color:var(--muted);margin:0 0 20px}}.grid4{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}}
 .card{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}}
 .card h2{{font-size:14px;margin:0 0 8px;display:flex;align-items:center;gap:8px}}.dot{{width:10px;height:10px;border-radius:50%}}
 .big{{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums}}dl{{display:grid;grid-template-columns:auto auto;gap:2px 12px;margin:8px 0;font-size:13px}}
@@ -184,13 +194,14 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white
 .tablewrap{{overflow-x:auto}}.empty{{color:var(--muted)}}footer{{color:var(--muted);font-size:12px;margin-top:20px}}
 </style></head><body><main>
 <h1>Bot di trading simulati</h1>
-<p class="sub">Aggiornata il {now:%d/%m/%Y alle %H:%M} (ora italiana). Conti paper Alpaca: soldi finti, prezzi veri.</p>
+<p class="sub">Aggiornata il {now:%d/%m/%Y alle %H:%M} (ora italiana). Un conto paper Alpaca da 100.000 $ diviso tra i bot: soldi finti, prezzi veri.</p>
 <div class="grid4">{''.join(cards)}</div>
 <section class="card chart"><h3>Rendimento dall'inizio</h3>{svg_chart(lines)}<div class="legend">{legend}</div></section>
 <section class="card chart"><h3>Ultime operazioni</h3><div class="tablewrap"><table>
 <thead><tr><th>Quando</th><th>Bot</th><th>Strumento</th><th>Tipo</th><th class=num>Importo</th></tr></thead>
 <tbody>{trade_rows}</tbody></table></div></section>
-<footer>I bot di giornata e il volatile sono misurati sul loro budget (3.000 $ e 1.000 $). Non è un consiglio finanziario.</footer>
+<footer>Quote: mensile 40.000 $, Momentum 20.000 $, giornata 10.000 $ ciascuno, volatile 5.000 $, riserva 15.000 $.
+I rendimenti non contano ricariche e ripartenze. Non è un consiglio finanziario.</footer>
 </main></body></html>
 """
 

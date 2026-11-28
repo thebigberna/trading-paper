@@ -35,6 +35,18 @@ class StrategyParams:
 
 PARAMS = StrategyParams()
 
+# Come sono divisi i 100.000 $ del conto paper tra i bot (il resto è riserva).
+# Per ricaricare un bot basta aumentare la sua cifra: la differenza viene registrata
+# come versamento, non come guadagno.
+ALLOCATIONS = {
+    "mensile": 40_000,
+    "momentum": 20_000,       # strategia di esempio di Lumibot
+    "giornata-15m": 10_000,
+    "giornata-1h": 10_000,
+    "volatile": 5_000,
+}
+RESERVE_NOTE = "15.000 $ di riserva, per QuantConnect più avanti o per rafforzare il bot migliore"
+
 PAPER_URL = "https://paper-api.alpaca.markets"
 LIVE_URL = "https://api.alpaca.markets"
 DATA_URL = "https://data.alpaca.markets"

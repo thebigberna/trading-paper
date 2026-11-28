@@ -63,12 +63,13 @@ def market_table(closes: pd.DataFrame, p: StrategyParams) -> tuple[str, dict]:
 def performance(journal: pd.DataFrame, closes: pd.DataFrame) -> tuple[str, dict]:
     if journal.empty:
         return "Il conto non ha ancora un registro: il primo rapporto completo arriverà dopo un mese di attività.", {}
+    from .dashboard import growth_index
     j = journal.sort_values("date")
     start, end = j.iloc[0], j.iloc[-1]
-    bot = end.equity / start.equity - 1
+    eq = growth_index(j)  # senza contare ricariche e ripartenze
+    bot = eq.iloc[-1] / eq.iloc[0] - 1
     spy = closes["SPY"].dropna()
     spy_ret = spy.asof(pd.Timestamp(end.date)) / spy.asof(pd.Timestamp(start.date)) - 1
-    eq = j.set_index(pd.to_datetime(j.date)).equity
     dd = (eq / eq.cummax() - 1).min()
     last_month = eq.iloc[-1] / eq[eq.index <= eq.index[-1] - pd.Timedelta(days=30)].iloc[-1] - 1 \
         if (eq.index <= eq.index[-1] - pd.Timedelta(days=30)).any() else None
@@ -118,7 +119,7 @@ def diagnostics(closes: pd.DataFrame, weights: dict, perf: dict, trades: pd.Data
         flips = 0
         for sym, g in t.groupby("symbol"):
             buys = g[g.side == "buy"].date
-            exits = g[g.side == "sell_all"].date
+            exits = g[g.side.isin(["sell", "sell_all", "stop"])].date
             flips += sum(((exits - b).dt.days.between(1, 62)).any() for b in buys)
         if flips >= 2:
             notes.append(
@@ -188,7 +189,7 @@ def build_report(closes: pd.DataFrame, journal: pd.DataFrame, trades: pd.DataFra
     extra = []
     if bots:
         extra += ["## Confronto dei bot sul conto simulato", "",
-                  "I bot di giornata usano un budget di 3.000 $: il valore è calcolato su quel budget.", "",
+                  "Ogni bot ha la sua quota del conto da 100.000 $; i rendimenti non contano ricariche e ripartenze.", "",
                   comparison_table(closes, bots), ""]
     if intraday_bars is not None and len(intraday_bars):
         from .intraday import intraday_table
@@ -232,17 +233,12 @@ def main():
         symbols = sorted(set(PARAMS.all_symbols).union(*(v.get("universe", ()) for v in VARIANTS.values())))
         closes = api.daily_closes(symbols,
                                   start=datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc))
-    journal = read_csv(DATA / "journal.csv", ["date", "equity", "cash", "positions", "action"])
-    trades = read_csv(DATA / "trades.csv", ["date", "symbol", "side", "usd", "order_id"])
-    month = datetime.now(timezone.utc).strftime("%Y-%m")
-    bots = {"Mensile (ETF + stop)": (_series(journal, "equity"), len(trades))}
-    for prof, label in (("15m", "Giornata, ogni 15 minuti"), ("1h", "Giornata, ogni ora")):
-        j = read_csv(DATA / f"intraday-{prof}" / "journal.csv", ["date", "budget_value"])
-        tr = read_csv(DATA / f"intraday-{prof}" / "trades.csv", ["date"])
-        bots[label] = (_series(j, "budget_value"), len(tr))
-    vj = read_csv(DATA / "volatile" / "journal.csv", ["date", "budget_value"])
-    vt = read_csv(DATA / "volatile" / "trades.csv", ["time"])
-    bots["Volatile (crypto)"] = (_series(vj, "budget_value"), len(vt))
+    journal = read_csv(DATA / "mensile" / "journal.csv", ["date", "value", "flow", "segment", "positions", "note"])
+    trades = read_csv(DATA / "mensile" / "trades.csv", ["time", "symbol", "side", "qty", "price", "usd", "kind"])
+    trades = trades.rename(columns={"time": "date"})
+    trades["side"] = trades["side"].where(trades.get("kind", "") != "stop", "stop") if len(trades) else trades["side"]
+    from .dashboard import load as load_bots
+    bots = {b["name"]: (b["series"], len(b["trades"])) for b in load_bots(DATA)[0]}
     intraday_bars, volatile_text = None, None
     if not args.csv:
         try:

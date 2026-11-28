@@ -1,78 +1,75 @@
 # trading-paper
 
-Tre bot che girano in parallelo su conti simulati diversi, per capire con i numeri quale approccio funziona:
-
-| Bot | Cosa fa | Quanto spesso |
-|---|---|---|
-| **Mensile** | ruota tra 7 ETF in tendenza (USA, Europa, Italia, oro, titoli di Stato), con stop al -10% | ribilancia una volta al mese, controlla una volta al giorno |
-| **Giornata 15m** | rottura del range di apertura su SPY e QQQ, chiude tutto la sera | ogni 15 minuti in orario di borsa |
-| **Giornata 1h** | stessa regola | ogni ora |
-| **Volatile** | Bitcoin, Ethereum, Solana in tendenza, stop al -12%, budget 1.000 $ | ogni 4 ore, anche nel weekend |
-
-Nel backtest il bot volatile viene provato anche sugli ETF a leva tripla (TQQQ, SOXL), ma solo sui dati storici.
-
-Bot di trading **simulato** su [Alpaca Paper Trading](https://alpaca.markets/): soldi finti, prezzi veri.
-Lo scopo è vedere per qualche mese come si comporta una regola semplice, prima di decidere se rischiare soldi veri.
+Cinque bot che girano insieme su **un solo conto simulato** [Alpaca Paper Trading](https://alpaca.markets/)
+da 100.000 $ (soldi finti, prezzi veri), per capire con i numeri quale approccio funziona e come migliorarlo.
 
 > Non è un consiglio finanziario. I risultati passati e quelli simulati non garantiscono quelli futuri.
 
-## La strategia, in parole semplici
+| Bot | Cosa fa | Quanto spesso | Quota |
+|---|---|---|---|
+| **Mensile** | ruota tra 7 ETF in tendenza (USA, Europa, Italia, oro, titoli di Stato), stop al -10% | ribilancia una volta al mese, controlla ogni giorno | 40.000 $ |
+| **Momentum** | strategia di esempio di [Lumibot](https://github.com/Lumiwealth/lumibot): tiene il migliore tra SPY, VEU e AGG degli ultimi 2 giorni | ogni 2 giorni di borsa | 20.000 $ |
+| **Giornata 15m** | rottura del range di apertura su SPY e QQQ, chiude tutto la sera | ogni 15 minuti in orario di borsa | 10.000 $ |
+| **Giornata 1h** | stessa regola | ogni ora | 10.000 $ |
+| **Volatile** | Bitcoin, Ethereum, Solana in tendenza, stop al -12% | ogni 4 ore, anche nel weekend | 5.000 $ |
+| *Riserva* | per QuantConnect più avanti o per rafforzare il bot migliore | | 15.000 $ |
 
-Ogni primo giorno di borsa del mese il bot guarda 7 ETF molto diffusi quotati negli USA
-(SPY azioni USA, QQQ Nasdaq, IWM small cap, VGK Europa, EWI Italia, GLD oro, TLT titoli di Stato lunghi).
-VGK ed EWI sono in dollari, quindi il risultato dipende anche dal cambio euro/dollaro:
+Le quote sono in `bot/config.py` (`ALLOCATIONS`).
 
-1. scarta quelli in calo: prezzo sotto la media degli ultimi 200 giorni, oppure in perdita negli ultimi 6 mesi;
-2. dei rimasti tiene i 3 andati meglio negli ultimi 6 mesi, un terzo del capitale ciascuno;
-3. se ne restano meno di 3, la parte avanzata va in BIL (titoli di Stato USA a 1-3 mesi, quasi liquidità).
+## Un conto, cinque sottoconti
 
-**Stop di protezione.** Per ogni ETF (tranne BIL) il bot tiene su Alpaca un ordine di vendita automatico
-al -10% dal massimo raggiunto da quando lo possiede. L'ordine scatta da solo sul server di Alpaca, anche
-quando il bot non è in esecuzione. Dopo uno stop quella parte resta in liquidità fino al mese dopo.
-Limite da conoscere: con le quote frazionarie Alpaca accetta solo stop validi per la giornata, quindi il
-bot li rinnova a ogni esecuzione (16:00 ora italiana) e la prima mezz'ora di borsa resta scoperta.
+Ogni bot ha un sottoconto virtuale (`data/<bot>/ledger.json`): la sua liquidità e le sue quantità di ogni titolo.
+Ogni ordine porta un'etichetta che inizia con il nome del bot (es. `mensile-buy-SPY-…`), e ogni bot conta
+solo gli ordini eseguiti con la sua etichetta, compresi gli stop scattati quando era spento.
 
-Negli altri giorni non fa altro, registra solo il valore del conto.
-Fa pochi ordini (al massimo una manciata al mese), così le commissioni e gli errori pesano poco.
+- Due bot possono tenere lo stesso titolo (es. SPY): ognuno vende solo la sua parte.
+- Un bot non vende mai più di quanto è suo e di quanto c'è davvero sul conto, e non compra oltre la sua liquidità.
+- Nessun bot usa "chiudi tutto" o "cancella tutti gli ordini": toccherebbe anche gli altri.
 
-**Cosa aspettarsi.** In un mercato che sale sempre, il semplice "compra e tieni SPY" di solito fa meglio.
-Questa regola serve soprattutto a perdere meno nei crolli lunghi (tipo 2008 o 2022), e in cambio rientra in ritardo.
+**Ricaricare un bot:** aumenta la sua cifra in `ALLOCATIONS`. La differenza è registrata come versamento,
+non come guadagno, quindi i rendimenti restano corretti. Se il conto paper non ha abbastanza liquidità,
+su Alpaca puoi azzerarlo (Reset) con il capitale che vuoi.
 
-## Il bot di giornata
+**Se il conto paper viene azzerato** (o qualcuno vende a mano), i bot se ne accorgono perché le loro posizioni
+non ci sono più: ripartono da capo con la loro quota, scrivono "RIPARTENZA" nel registro e lo storico resta.
+Nei rendimenti la ripartenza non conta né come guadagno né come perdita.
 
-Ogni giorno di borsa (orari di New York): dalle 9:30 alle 10:00 segna massimo e minimo di SPY e QQQ.
-Dalle 10:00 alle 15:00, se il prezzo supera il massimo, compra e aggancia subito uno stop sul minimo
-(lo stop è sul server di Alpaca, scatta anche tra un controllo e l'altro). Al massimo un acquisto per ETF
-al giorno. Dalle 15:30 chiude tutto, quindi di notte non tiene niente.
+## Le strategie
 
-Usa un budget di 3.000 $, come se fossero i tuoi soldi veri, senza leva. Il conto paper va però creato
-con almeno 30.000 $: sotto i 25.000 $ Alpaca applica anche al paper la regola americana sui "pattern day
-trader" e bloccherebbe gli ordini. Il bot usa comunque solo i suoi 3.000 $.
+**Mensile.** Ogni primo giorno di borsa del mese guarda SPY, QQQ, IWM, VGK (Europa), EWI (Italia), GLD e TLT.
+Scarta quelli sotto la media dei 200 giorni o in perdita negli ultimi 6 mesi, tiene i 3 migliori
+(un terzo ciascuno) e mette il resto in BIL (quasi liquidità). VGK ed EWI sono in dollari: conta anche il cambio.
+Ogni ETF (tranne BIL) ha uno stop al -10% dal massimo sul server di Alpaca, rinnovato ogni giorno alle 16:00
+italiane (con le quote frazionarie Alpaca accetta solo stop giornalieri: la prima mezz'ora resta scoperta).
+Dopo uno stop quella parte resta in liquidità fino al mese dopo.
 
-Le due versioni (15 minuti e 1 ora) sono identiche: cambia solo la frequenza dei controlli.
-GitHub può ritardare un'esecuzione di 5-15 minuti; il backtest ne tiene conto.
+**Momentum (esempio Lumibot).** La regola di `lumibot/example_strategies/stock_momentum.py`, riscritta qui:
+il programma Lumibot vede tutte le posizioni del conto e sul conto condiviso venderebbe anche quelle degli altri.
+Ogni 2 giorni di borsa tiene il 100% nel migliore tra SPY, VEU e AGG degli ultimi 2 giorni, in quote intere.
+Nessuno stop, come nell'originale.
+
+**Giornata (15 minuti e 1 ora).** Dalle 9:30 alle 10:00 di New York (15:30-16:00 in Italia) segna massimo e minimo
+di SPY e QQQ. Dalle 10:00 alle 15:00, se il prezzo supera il massimo, compra e mette subito uno stop sul minimo.
+Un acquisto per ETF al giorno. Dalle 15:30 vende tutto il suo: di notte non tiene niente.
+Il conto è sopra i 25.000 $, quindi la regola americana sui "pattern day trader" non blocca gli ordini.
+
+**Volatile.** Ogni 4 ore tiene le 2 crypto più forti dell'ultima settimana tra BTC, ETH e SOL, se sono sopra la
+media dei 20 giorni. Stop-limit al -12% dal massimo; dopo uno stop quella crypto resta fuori 3 giorni.
+Nel backtest la stessa regola è provata anche su ETF a leva tripla (TQQQ, SOXL), mai sul conto.
 
 ## Come attivarlo
 
-1. Crea un account su alpaca.markets (basta l'email) e apri la sezione **Paper Trading**.
-2. Crea quattro conti paper: uno per il bot mensile (100.000 $) due per i bot di giornata (30.000 $ ciascuno) e uno per il bot volatile (qualsiasi cifra: ne usa solo 1.000 $).
-   Per ognuno genera una coppia di chiavi API (Key e Secret).
-3. Nel repository GitHub: **Settings → Secrets and variables → Actions → New repository secret**, crea:
-   - `ALPACA_API_KEY`, `ALPACA_API_SECRET` (bot mensile)
-   - `ALPACA_INTRADAY15_KEY`, `ALPACA_INTRADAY15_SECRET` (giornata, 15 minuti)
-   - `ALPACA_INTRADAY1H_KEY`, `ALPACA_INTRADAY1H_SECRET` (giornata, 1 ora)
-   - `ALPACA_CRYPTO_KEY`, `ALPACA_CRYPTO_SECRET` (bot volatile, un quarto conto paper)
-4. In **Actions** lancia a mano "Backtest" per vedere come sarebbe andata dal 2016, e "Bot giornaliero"
-   con l'opzione di prova attiva per vedere cosa farebbe.
-5. Da lì in poi il bot gira da solo ogni giorno feriale alle 16:00 ora italiana e salva i risultati in `data/`.
+1. Crea un account su alpaca.markets (basta l'email) e apri **Paper Trading** con 100.000 $.
+2. Genera le chiavi API del conto paper (Key e Secret).
+3. Nel repository GitHub: **Settings → Secrets and variables → Actions → New repository secret**,
+   crea `ALPACA_API_KEY` e `ALPACA_API_SECRET`.
+4. In **Actions** lancia a mano "Backtest" e ogni bot con l'opzione di prova attiva.
+5. Da lì in poi i bot girano da soli e salvano tutto in `data/`.
 
 ## Dashboard
 
-Una pagina web con l'andamento di tutti i bot, il confronto con "compra e tieni SPY", cosa tiene
-ogni bot e le ultime operazioni. Si rigenera da sola ogni volta che un bot salva dati nuovi e si apre
-da telefono o computer all'indirizzo `https://<utente>.github.io/trading-paper/`.
-
-Per attivarla (una volta sola):
+Una pagina web con una scheda per bot, il grafico di tutti i bot contro "compra e tieni SPY" e le ultime
+operazioni. Si rigenera ogni volta che un bot salva dati nuovi: `https://<utente>.github.io/trading-paper/`.
 
 1. **Settings → General → Danger Zone → Change visibility → Public.** Con il piano gratuito GitHub Pages
    funziona solo sui repository pubblici: chiunque abbia il link vede codice, dashboard e registri.
@@ -82,46 +79,27 @@ Per attivarla (una volta sola):
 
 ## Rapporto mensile
 
-Il 5 di ogni mese viene scritto un rapporto in `data/reports/` e apre una issue su GitHub
-(quindi ti arriva anche un'email). Dentro trovi:
-
-- **il mercato**: come sono andati i 6 ETF a 1, 3 e 6 mesi, quali sono in tendenza e quali ha scelto il bot;
-- **l'andamento**: il conto contro il semplice "compra e tieni SPY", e la perdita massima dal picco;
-- **i difetti osservati**, ciascuno con il perché e una possibile correzione: resta indietro rispetto al mercato,
-  perdita dal picco oltre il 10%, ETF scelti troppo simili tra loro, troppo tempo in difensivo,
-  ETF comprati e rivenduti troppo in fretta;
-- **il confronto dei tre bot** e del "compra e tieni SPY": rendimento, perdita massima, numero di operazioni;
-- **le versioni del bot di giornata** (15 minuti, 1 ora, range di 15 o 60 minuti) sugli ultimi 6 mesi a 5 minuti;
-- **le varianti**: la stessa strategia con 2 o 4 ETF, momentum a 3 o 12 mesi, media a 100 giorni,
-  ricalcolate sul backtest dal 2016, per vedere se qualcosa avrebbe funzionato meglio.
-
-Il bot non si modifica da solo. Leggiamo il rapporto insieme e, se un difetto si ripete e una correzione
-regge anche sul backtest lungo, cambiamo il codice. Ha senso farlo al massimo ogni 3 mesi: un mese
-di borsa è troppo poco per distinguere un difetto vero dalla sfortuna.
+Il 5 di ogni mese viene scritto un rapporto in `data/reports/` e si apre una issue su GitHub (ti arriva un'email):
+il mercato, il confronto dei bot, i difetti osservati con possibili correzioni, le varianti delle strategie
+ricalcolate sui dati storici. I bot non si modificano da soli: si cambia una regola al massimo ogni 3 mesi,
+solo se un difetto si ripete e la correzione regge anche sul backtest lungo.
 
 ## File
 
 | File | Cosa contiene |
 |---|---|
-| `bot/strategy.py` | la regola di scelta degli ETF |
-| `bot/config.py` | i parametri (ETF, quanti tenerne, finestre di calcolo) |
-| `bot/run.py` | l'esecuzione giornaliera sul conto |
-| `bot/intraday.py` | il bot di giornata e il suo backtest |
-| `data/intraday-15m/`, `data/intraday-1h/` | registro e operazioni dei bot di giornata |
-| `bot/volatile.py` | il bot volatile (crypto) e il backtest con ETF a leva |
-| `bot/report.py` | il rapporto mensile con difetti e varianti |
-| `bot/backtest.py` | la simulazione sui dati storici, confrontata con "compra e tieni SPY" |
-| `data/journal.csv` | il valore del conto giorno per giorno |
-| `data/trades.csv` | ogni ordine inviato |
-| `bot/dashboard.py` | la pagina della dashboard |
+| `bot/config.py` | parametri del bot mensile e quote dei bot |
+| `bot/ledger.py` | i sottoconti dei bot sul conto condiviso |
+| `bot/strategy.py`, `bot/run.py` | bot mensile |
+| `bot/momentum.py` | bot Momentum (esempio Lumibot) |
+| `bot/intraday.py` | bot di giornata e suo backtest |
+| `bot/volatile.py` | bot volatile e backtest con ETF a leva |
+| `bot/backtest.py` | backtest del bot mensile |
+| `bot/report.py` | rapporto mensile |
+| `bot/dashboard.py` | pagina della dashboard |
+| `data/<bot>/journal.csv` | una riga al giorno: valore, versamenti, ripartenze, posizioni |
+| `data/<bot>/trades.csv` | ogni ordine eseguito, stop compresi |
 | `data/reports/` | i rapporti mensili |
-| `data/backtest.md` | l'ultimo risultato del backtest |
-
-## Sicurezza
-
-Il bot usa **solo** il conto paper. Per puntarlo su un conto reale bisogna impostare di proposito
-la variabile `ALPACA_LIVE=si-sono-sicuro`: non succede per errore.
-Non usa mai la leva: compra solo con la liquidità che c'è davvero.
 
 ## Prova in locale
 

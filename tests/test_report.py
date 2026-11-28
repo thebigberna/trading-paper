@@ -20,10 +20,10 @@ class ReportTest(unittest.TestCase):
         closes = synthetic(days=900)
         dates = closes.index[-120:]
         journal = pd.DataFrame({"date": dates.strftime("%Y-%m-%d"),
-                                "equity": [100000 * (1 - 0.002 * i) for i in range(len(dates))]})
+                                "value": [100000 * (1 - 0.002 * i) for i in range(len(dates))]})
         trades = pd.DataFrame({"date": ["2023-01-03", "2023-02-01", "2023-02-01", "2023-03-01"],
                                "symbol": ["QQQ", "QQQ", "GLD", "GLD"],
-                               "side": ["buy", "sell_all", "buy", "sell_all"], "usd": [1, 1, 1, 1]})
+                               "side": ["buy", "sell", "buy", "stop"], "usd": [1, 1, 1, 1]})
         text = build_report(closes, journal, trades, P)
         self.assertIn("Perdita dal picco oltre il 10%", text)
         self.assertIn("Entra ed esce troppo in fretta", text)

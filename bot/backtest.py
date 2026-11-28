@@ -105,6 +105,13 @@ def main():
         start = datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc)
         closes = api.daily_closes(PARAMS.all_symbols, start=start)
     text = "# Backtest\n\n" + report(closes)
+    if not args.csv:
+        from .momentum import PARAMS as MP, simulate as sim_momentum
+        mc = api.daily_closes(MP.symbols, start=start)
+        s = stats(sim_momentum(mc))
+        text += ("\n\n## Momentum (esempio Lumibot)\n\n"
+                 f"Rendimento annuo {s['rendimento annuo']:.1%}, perdita massima {s['perdita massima']:.1%}, "
+                 f"Sharpe {s['Sharpe (approx)']:.2f}.")
     Path(args.out).write_text(text + "\n")
     print(text)
 

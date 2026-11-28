@@ -1,4 +1,4 @@
-name: Bot giornaliero (paper)
+name: Bot mensile e Momentum (paper)
 
 on:
   schedule:
@@ -34,12 +34,13 @@ jobs:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: |
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            python -m bot.run --dry-run
-          else
-            python -m bot.run
-          fi
+          set +e  # se un bot si ferma per errore, l'altro gira comunque
+          flag=""; [ "${{ inputs.dry_run }}" = "true" ] && flag="--dry-run"
+          python -m bot.run $flag; a=$?
+          python -m bot.momentum run $flag; b=$?
+          exit $(( a | b ))
       - name: Salva il registro nel repository
+        if: ${{ !cancelled() }}
         id: save
         run: |
           scripts/commit-data.sh "Registro del $(date -u +%F)"

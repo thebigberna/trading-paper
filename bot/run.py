@@ -1,11 +1,10 @@
-"""Esecuzione giornaliera del bot.
+"""Bot mensile: esecuzione giornaliera sul suo sottoconto (quota in config.ALLOCATIONS["mensile"]).
 
 Ogni giorno di borsa:
-- registra gli stop scattati dall'ultima esecuzione;
+- conta gli ordini eseguiti dall'ultima volta (anche gli stop scattati);
 - il primo giorno del mese ricalcola i pesi e ribilancia;
-- rinnova gli stop di protezione (-10% dal massimo) direttamente su Alpaca,
-  così vendono da soli anche quando il bot non è in esecuzione;
-- registra il valore del conto.
+- rinnova gli stop di protezione (-10% dal massimo) sul server di Alpaca;
+- scrive una riga nel registro (data/mensile/journal.csv).
 
 Uso:
     python -m bot.run            # esegue davvero (sul conto paper)
@@ -13,129 +12,88 @@ Uso:
     python -m bot.run --force    # ribilancia anche se questo mese l'ha già fatto
 """
 import argparse
-import csv
 import json
-import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from .alpaca import Alpaca
-from .config import PARAMS, load_credentials
+from .config import ALLOCATIONS, PARAMS, load_credentials
+from .ledger import Ledger
 from .strategy import plan_orders, stop_price, target_weights, update_peaks
 
-DATA = Path(__file__).resolve().parent.parent / "data"
-STATE = DATA / "state.json"
-JOURNAL = DATA / "journal.csv"
-TRADES = DATA / "trades.csv"
+BOT = "mensile"
 
 
-def load_state() -> dict:
-    return json.loads(STATE.read_text()) if STATE.exists() else {}
+def load_state(L: Ledger) -> dict:
+    path = L.folder / "state.json"
+    return json.loads(path.read_text()) if path.exists() else {}
 
 
-def save_state(state: dict):
-    STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+def save_state(L: Ledger, state: dict):
+    (L.folder / "state.json").write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
 
-def append_csv(path: Path, header: list, row: list):
-    new = not path.exists()
-    with path.open("a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(header)
-        w.writerow(row)
+def try_submit(api, L, **kw):
+    try:
+        return api.submit(client_id=L.client_id(kw.pop("kind"), kw["symbol"]), **kw)
+    except Exception as e:  # un ordine rifiutato non deve fermare tutto il bot
+        print(f"  ordine rifiutato {kw.get('symbol')} {kw.get('side')}: {e}")
+        return None
 
 
-def rebalance(api: Alpaca, today: str, dry_run: bool) -> str:
-    closes = api.daily_closes(PARAMS.all_symbols,
-                              start=datetime.now(timezone.utc) - timedelta(days=420))
-    # Decido solo sulle chiusure dei giorni precedenti (come nel backtest).
-    closes = closes[closes.index < today]
+def rebalance(api: Alpaca, L: Ledger, today: str, prices: dict, real: dict, dry_run: bool) -> str:
+    closes = api.daily_closes(PARAMS.all_symbols, start=datetime.now(timezone.utc) - timedelta(days=420))
+    closes = closes[closes.index < today]  # decido solo sulle chiusure passate (come nel backtest)
     weights = target_weights(closes, PARAMS)
     print("Pesi obiettivo:", {k: round(v, 3) for k, v in weights.items()})
-
-    acct = api.account()
-    equity = float(acct["equity"])
-    positions = api.positions()
-    orders = plan_orders(weights, positions, equity, PARAMS)
-    if not orders:
-        return "nessun ordine necessario"
-    if dry_run:
+    values = {s: q * prices[s] for s, q in L.holdings.items()}
+    orders = plan_orders(weights, values, L.value(prices), PARAMS)
+    if not orders or dry_run:
         for o in orders:
             print("  [prova]", o)
-        return "prova senza ordini"
+        return "nessun ordine necessario" if not orders else "prova senza ordini"
 
+    sent = []
     for sym, side, usd in [o for o in orders if o[1] != "buy"]:
-        res = api.close_position(sym) if side == "sell_all" else api.submit(sym, "sell", usd)
-        append_csv(TRADES, TRADE_HEADER,
-                   [today, sym, side, f"{usd:.2f}", res.get("id", "")])
+        have = L.sellable(sym, real.get(sym, {}).get("qty", 0))
+        qty = have if side == "sell_all" else min(have, usd / prices[sym])
+        if qty > 0:
+            o = try_submit(api, L, kind="sell", symbol=sym, side="sell", qty=qty)
+            sent += [o["id"]] if o else []
+    L.wait_and_apply(api, sent)
 
     buys = [o for o in orders if o[1] == "buy"]
-    if buys:
-        # Aspetto che le vendite siano eseguite, poi compro solo con la liquidità vera (niente leva).
-        for _ in range(12):
-            if not api.open_orders():
-                break
-            time.sleep(5)
-        cash = float(api.account()["cash"]) * 0.995
-        total = sum(o[2] for o in buys)
-        scale = min(1.0, cash / total) if total > 0 else 0
-        for sym, _, usd in buys:
-            amount = usd * scale
-            if amount < PARAMS.min_trade_usd:
-                continue
-            res = api.submit(sym, "buy", amount)
-            append_csv(TRADES, TRADE_HEADER,
-                       [today, sym, "buy", f"{amount:.2f}", res.get("id", "")])
+    total = sum(o[2] for o in buys)
+    scale = min(1.0, max(L.cash, 0) * 0.995 / total) if total else 0  # mai oltre la propria liquidità
+    sent = []
+    for sym, _, usd in buys:
+        if usd * scale >= PARAMS.min_trade_usd:
+            o = try_submit(api, L, kind="buy", symbol=sym, side="buy", notional=usd * scale)
+            sent += [o["id"]] if o else []
+    L.wait_and_apply(api, sent)
     return f"ribilanciato: {len(orders)} ordini"
 
 
-STOP_PREFIX = "stop-"
-TRADE_HEADER = ["date", "symbol", "side", "usd", "order_id"]
-
-
-def record_stop_fills(api: Alpaca, state: dict, today: str) -> list:
-    """Gli stop scattati dall'ultima esecuzione: li registro e segno l'ETF come 'fuori fino al mese dopo'."""
-    after = state.get("last_run_ts")
-    if not after:
-        return []
-    hit = []
-    for o in api.closed_orders(after):
-        if (o.get("client_order_id") or "").startswith(STOP_PREFIX) and o.get("status") == "filled":
-            usd = float(o["filled_qty"]) * float(o["filled_avg_price"])
-            append_csv(TRADES, TRADE_HEADER, [o["filled_at"][:10], o["symbol"], "stop", f"{usd:.2f}", o["id"]])
-            hit.append(o["symbol"])
-    stopped = set(state.get("stopped", [])) | set(hit)
-    state["stopped"] = sorted(stopped)
-    return hit
-
-
-def cancel_stops(api: Alpaca):
-    for o in api.open_orders():
-        if (o.get("client_order_id") or "").startswith(STOP_PREFIX):
-            api.cancel_order(o["id"])
-
-
-def place_stops(api: Alpaca, state: dict, today: str, dry_run: bool) -> list:
+def place_stops(api: Alpaca, L: Ledger, state: dict, prices: dict, dry_run: bool) -> list:
     if not PARAMS.stop_pct:
         return []
-    detail = api.positions_detail()
-    prices = {s: d["price"] for s, d in detail.items()}
-    state["peaks"] = update_peaks(state.get("peaks", {}), prices, PARAMS)
+    real = api.positions_detail()
+    held = {s: prices[s] for s in L.holdings if s in prices}
+    state["peaks"] = update_peaks(state.get("peaks", {}), held, PARAMS)
     placed = []
     for sym, peak in sorted(state["peaks"].items()):
-        stop, d = stop_price(peak, PARAMS), detail[sym]
+        stop, qty = stop_price(peak, PARAMS), L.sellable(sym, real.get(sym, {}).get("qty", 0))
+        if qty <= 0:
+            continue
         if dry_run:
-            print(f"  [prova] stop {sym} a {stop} (massimo {peak:.2f}, ora {d['price']:.2f})")
+            print(f"  [prova] stop {sym} a {stop} (massimo {peak:.2f})")
             continue
-        if d["price"] <= stop:
-            # Già sotto la soglia (per esempio dopo un'apertura in forte calo): vendo subito.
-            res = api.close_position(sym)
-            append_csv(TRADES, TRADE_HEADER, [today, sym, "stop", f"{d['value']:.2f}", res.get("id", "")])
-            state["stopped"] = sorted(set(state.get("stopped", [])) | {sym})
+        if prices[sym] <= stop:  # già sotto la soglia: vendo subito
+            o = try_submit(api, L, kind="stop", symbol=sym, side="sell", qty=qty)
+            L.wait_and_apply(api, [o["id"]] if o else [])
             continue
-        api.submit_stop(sym, d["qty"], stop, f"{STOP_PREFIX}{sym}-{today}-{int(time.time())}")
-        placed.append(f"{sym}@{stop}")
+        # con le quote frazionarie Alpaca accetta solo stop validi per la giornata: li rinnovo ogni giorno
+        if try_submit(api, L, kind="stop", symbol=sym, side="sell", qty=qty, type="stop", stop_price=stop):
+            placed.append(f"{sym}@{stop}")
     return placed
 
 
@@ -146,60 +104,42 @@ def main():
     args = ap.parse_args()
 
     api = Alpaca(load_credentials())
-    print("Conto:", "PAPER (simulato)" if api.is_paper else "REALE")
-    DATA.mkdir(exist_ok=True)
-
+    print("Bot mensile —", "PAPER (simulato)" if api.is_paper else "REALE")
     clock = api.clock()
-    today = clock["timestamp"][:10]
-    month = today[:7]
-    state = load_state()
+    if not clock["is_open"]:
+        print("Mercato chiuso.")
+        return
+    today, month = clock["timestamp"][:10], clock["timestamp"][:7]
 
-    action = "mercato chiuso"
-    if clock["is_open"]:
-        hit = [] if args.dry_run else record_stop_fills(api, state, today)
-        if not args.dry_run:
-            cancel_stops(api)  # vanno tolti prima di ribilanciare, altrimenti bloccano le vendite
-            time.sleep(2)
-        if args.force or state.get("last_rebalance_month") != month:
-            if not args.dry_run and api.open_orders():
-                action = "ordini ancora aperti, rimando"
-            else:
-                action = rebalance(api, today, args.dry_run)
-                if not args.dry_run:
-                    state["last_rebalance_month"] = month
-                    state["last_rebalance_date"] = today
-                    state["stopped"] = []
-                    for _ in range(12):  # aspetto che gli acquisti siano eseguiti prima di mettere gli stop
-                        if not api.open_orders():
-                            break
-                        time.sleep(5)
-        else:
-            action = "già ribilanciato questo mese"
-        if hit:
-            action += f"; stop scattati: {', '.join(hit)}"
-        placed = place_stops(api, state, today, args.dry_run)
-        if placed:
-            action += f"; stop attivi: {', '.join(placed)}"
-        if not args.dry_run:
-            state["last_run_ts"] = clock["timestamp"]
-
-    acct = api.account()
-    positions = api.positions()
-    if not args.dry_run and state.get("last_journal_date") != today:
-        try:  # prezzo di SPY per il confronto "compra e tieni" nella dashboard
-            spy = api.bars(["SPY"], "1Day", datetime.now(timezone.utc) - timedelta(days=7),
-                           end=datetime.now(timezone.utc), feed="iex")["close"].iloc[-1]
-        except Exception:
-            spy = ""
-        append_csv(JOURNAL, ["date", "equity", "cash", "positions", "action", "spy"],
-                   [today, acct["equity"], acct["cash"],
-                    json.dumps({k: round(v, 2) for k, v in sorted(positions.items())}), action, spy])
-        state["last_journal_date"] = today
-        state.setdefault("start_equity", float(acct["equity"]))
-        state.setdefault("start_date", today)
+    L = Ledger.load(BOT)
+    state = load_state(L)
+    L.sync_allocation(ALLOCATIONS[BOT])
+    stops = [o["symbol"] for o in L.apply_fills(api) if "-stop-" in o.get("client_order_id", "")]
+    if L.check_consistency(api, api.account()):
+        state = {}
+    if stops:
+        state["stopped"] = sorted(set(state.get("stopped", [])) | set(stops))
     if not args.dry_run:
-        save_state(state)
-    print(f"{today}: valore conto {float(acct['equity']):,.2f} USD — {action}")
+        L.cancel_own(api, "stop")  # vanno tolti prima di ribilanciare, altrimenti bloccano le vendite
+
+    real = api.positions_detail()
+    prices = api.latest_prices(sorted(set(PARAMS.all_symbols) | set(L.holdings) | {"SPY"}))
+    action = "già ribilanciato questo mese"
+    if args.force or state.get("last_rebalance_month") != month:
+        action = rebalance(api, L, today, prices, real, args.dry_run)
+        if not args.dry_run:
+            state.update(last_rebalance_month=month, last_rebalance_date=today, stopped=[])
+    if stops:
+        action += f"; stop scattati: {', '.join(stops)}"
+    placed = place_stops(api, L, state, prices, args.dry_run)
+    if placed:
+        action += f"; stop attivi: {', '.join(placed)}"
+
+    if not args.dry_run:
+        L.write_journal(today, prices, extra={"spy": f"{prices.get('SPY', '')}"}, note=action)
+        L.save()
+        save_state(L, state)
+    print(f"{today}: sottoconto {L.value(prices):,.2f} $ — {action}")
 
 
 if __name__ == "__main__":

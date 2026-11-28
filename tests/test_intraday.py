@@ -40,19 +40,19 @@ class IntradayTest(unittest.TestCase):
         trades, curve = simulate_intraday(day_bars("2024-03-05", "SPY", path), PROFILES["15m"])
         self.assertEqual(len(trades), 1)
         self.assertEqual(trades.iloc[0]["reason"], "chiusura")
-        self.assertGreater(curve.iloc[-1], 3000)
+        self.assertGreater(curve.iloc[-1], 10000)
 
     def test_breakout_then_stop_loses_little(self):
         path = [100] * 6 + [101.5] * 6 + list(np.linspace(101, 90, 66))  # rompe e poi crolla
         trades, curve = simulate_intraday(day_bars("2024-03-05", "SPY", path), PROFILES["15m"])
         self.assertEqual(trades.iloc[0]["reason"], "stop")
         self.assertLess(trades.iloc[0]["exit"], trades.iloc[0]["entry"])
-        self.assertGreater(curve.iloc[-1], 3000 * 0.97)  # lo stop limita la perdita
+        self.assertGreater(curve.iloc[-1], 10000 * 0.97)  # lo stop limita la perdita
 
     def test_no_breakout_no_trade(self):
         trades, curve = simulate_intraday(day_bars("2024-03-05", "SPY", [100] * 78), PROFILES["15m"])
         self.assertEqual(len(trades), 0)
-        self.assertEqual(curve.iloc[-1], 3000)
+        self.assertEqual(curve.iloc[-1], 10000)
 
     def test_table(self):
         bars = pd.concat([day_bars("2024-03-05", s, [100] * 6 + list(np.linspace(100.5, 105, 72)))

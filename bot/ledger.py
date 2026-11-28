@@ -1,0 +1,197 @@
+"""Conti separati per ogni bot sullo stesso conto Alpaca.
+
+Il conto paper è uno solo (100.000 $), ma ogni bot ha il suo "sottoconto" virtuale:
+una quota di capitale, la sua liquidità e le sue quantità di ogni titolo.
+Ogni ordine porta un'etichetta che inizia con il nome del bot (es. "mensile-buy-SPY-…"):
+leggendo gli ordini eseguiti con la sua etichetta, ogni bot aggiorna solo il proprio sottoconto.
+
+Regole di sicurezza:
+- un bot non vende mai più di quanto risulta suo E di quanto c'è davvero sul conto (niente vendite allo scoperto);
+- un bot non compra mai oltre la sua liquidità;
+- se il conto viene azzerato (reset del paper) o modificato a mano, il bot se ne accorge,
+  riparte da capo con la sua quota e lo scrive nel registro: lo storico resta nel repository;
+- se la quota viene aumentata (ricarica), la differenza è registrata come versamento,
+  non come guadagno, così i rendimenti restano corretti.
+"""
+import csv
+import json
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .alpaca import norm_symbol
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+
+TRADE_HEADER = ["time", "symbol", "side", "qty", "price", "usd", "kind", "order_id"]
+JOURNAL_HEADER = ["date", "value", "flow", "segment", "positions", "note"]
+
+
+def append_csv(path: Path, header: list, row: list):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = not path.exists()
+    with path.open("a", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(header)
+        w.writerow(row)
+
+
+@dataclass
+class Ledger:
+    bot: str
+    allocation: float = 0.0          # quota assegnata finora (somma dei versamenti)
+    cash: float = 0.0
+    holdings: dict = field(default_factory=dict)  # simbolo -> quantità
+    segment: int = 1                 # aumenta a ogni ripartenza da capo
+    account_id: str = ""
+    created: str = ""                # quando è nato il sottoconto: gli ordini più vecchi non sono suoi
+    seen: list = field(default_factory=list)      # ordini già contati (ultimi 2000)
+    pending_flow: float = 0.0        # versamenti da segnare nel prossimo registro
+    pending_note: str = ""
+
+    # ---------- file ----------
+
+    @property
+    def folder(self) -> Path:
+        return DATA / self.bot
+
+    @classmethod
+    def load(cls, bot: str) -> "Ledger":
+        path = DATA / bot / "ledger.json"
+        if path.exists():
+            return cls(**json.loads(path.read_text()))
+        return cls(bot=bot)
+
+    def save(self):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.seen = self.seen[-2000:]
+        self.holdings = {s: q for s, q in self.holdings.items() if q > 1e-9}
+        (self.folder / "ledger.json").write_text(json.dumps(self.__dict__, indent=2, sort_keys=True) + "\n")
+
+    # ---------- capitale ----------
+
+    def sync_allocation(self, target: float):
+        """Applica la quota di config: la prima volta, o se è stata aumentata/diminuita."""
+        if not self.created:
+            self.created = now_iso()
+        delta = round(target - self.allocation, 2)
+        if abs(delta) >= 0.01:
+            self.cash += delta
+            self.allocation = target
+            self.pending_flow += delta
+            self.pending_note = (self.pending_note + f" quota {'+' if delta > 0 else ''}{delta:,.0f} $;").strip()
+
+    def restart(self, reason: str):
+        """Ripartenza da capo: il conto è stato azzerato o non torna più con i numeri del bot."""
+        self.segment += 1
+        self.holdings = {}
+        self.cash = self.allocation
+        self.pending_note = (self.pending_note + f" RIPARTENZA: {reason};").strip()
+
+    # ---------- ordini ----------
+
+    def client_id(self, kind: str, symbol: str) -> str:
+        return f"{self.bot}-{kind}-{symbol.replace('/', '')}-{int(time.time() * 1000)}"
+
+    def owns(self, order: dict) -> bool:
+        return (order.get("client_order_id") or "").startswith(self.bot + "-")
+
+    def apply_fills(self, api) -> list:
+        """Legge gli ordini chiusi del bot (anche gli stop scattati) e aggiorna il sottoconto."""
+        # Rileggo sempre gli ultimi 3 giorni (uno stop inviato ieri può scattare oggi);
+        # gli ordini già contati sono in `seen` e non vengono contati due volte.
+        since = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat(timespec="seconds")
+        if self.created and self.created > since:
+            since = self.created
+        orders = api.orders("closed", after=since)
+        applied = []
+        flat = []
+        for o in orders:
+            flat.append(o)
+            flat += o.get("legs") or []
+        for o in flat:
+            if not self.owns(o) or o["id"] in self.seen:
+                continue
+            qty = float(o.get("filled_qty") or 0)
+            if qty <= 0:
+                self.seen.append(o["id"])
+                continue
+            price = float(o["filled_avg_price"])
+            sym = norm_symbol(o["symbol"])
+            if o["side"] == "buy":
+                self.holdings[sym] = self.holdings.get(sym, 0.0) + qty
+                self.cash -= qty * price
+            else:
+                self.holdings[sym] = self.holdings.get(sym, 0.0) - qty
+                self.cash += qty * price
+            kind = (o.get("client_order_id") or "").split("-")[1] if "-" in (o.get("client_order_id") or "") else ""
+            when = o.get("filled_at") or o.get("updated_at") or ""
+            append_csv(self.folder / "trades.csv", TRADE_HEADER,
+                       [when[:19], sym, o["side"], f"{qty:.6f}", f"{price:.4f}", f"{qty * price:.2f}", kind, o["id"]])
+            self.seen.append(o["id"])
+            applied.append(o)
+        return applied
+
+    def wait_and_apply(self, api, order_ids: list, tries: int = 12, pause: float = 5) -> list:
+        """Aspetta che gli ordini appena inviati siano chiusi, poi aggiorna il sottoconto."""
+        pending = set(order_ids)
+        for _ in range(tries):
+            if not pending:
+                break
+            for oid in list(pending):
+                if api.get_order(oid)["status"] in ("filled", "canceled", "expired", "rejected"):
+                    pending.discard(oid)
+            if pending:
+                time.sleep(pause)
+        return self.apply_fills(api)
+
+    def open_orders(self, api) -> list:
+        return [o for o in api.orders("open") if self.owns(o)]
+
+    def cancel_own(self, api, kind: str | None = None):
+        for o in self.open_orders(api):
+            if kind is None or o["client_order_id"].split("-")[1] == kind:
+                api.cancel_order(o["id"])
+
+    # ---------- controlli ----------
+
+    def check_consistency(self, api, account: dict) -> bool:
+        """True se ripartito da capo. Il conto vero deve contenere ALMENO quello che il bot crede suo."""
+        if self.account_id and account.get("id") and account["id"] != self.account_id:
+            self.restart("conto Alpaca diverso")
+            self.account_id = account["id"]
+            return True
+        self.account_id = account.get("id", self.account_id)
+        real = api.positions_detail()
+        missing = [s for s, q in self.holdings.items() if q > 1e-6 and real.get(s, {}).get("qty", 0) < q * 0.999]
+        if missing:
+            self.restart("posizioni sparite dal conto (" + ", ".join(missing) + "), forse un reset del paper")
+            return True
+        return False
+
+    def sellable(self, symbol: str, real_qty: float) -> float:
+        return max(0.0, min(self.holdings.get(symbol, 0.0), real_qty))
+
+    def value(self, prices: dict) -> float:
+        return self.cash + sum(q * prices.get(s, 0.0) for s, q in self.holdings.items())
+
+    # ---------- registro ----------
+
+    def write_journal(self, date: str, prices: dict, extra: dict | None = None, note: str = ""):
+        """Una riga al giorno: valore del sottoconto, versamenti, segmento, posizioni."""
+        jpath = self.folder / "journal.csv"
+        if jpath.exists() and jpath.read_text().splitlines()[-1].startswith(date + ","):
+            return False
+        positions = {s: round(q * prices.get(s, 0.0), 2) for s, q in sorted(self.holdings.items()) if q > 1e-9}
+        header = JOURNAL_HEADER + list((extra or {}).keys())
+        append_csv(jpath, header, [date, f"{self.value(prices):.2f}", f"{self.pending_flow:.2f}", self.segment,
+                                   json.dumps(positions), (self.pending_note + " " + note).strip()] + list((extra or {}).values()))
+        self.pending_flow, self.pending_note = 0.0, ""
+        return True
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")

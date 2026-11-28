@@ -31,8 +31,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Esegui il bot
         env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_INTRADAY1H_KEY }}
-          ALPACA_API_SECRET: ${{ secrets.ALPACA_INTRADAY1H_SECRET }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python -m bot.intraday run --profile 1h --dry-run

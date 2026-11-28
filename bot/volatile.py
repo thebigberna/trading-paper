@@ -5,7 +5,7 @@ Solo nel backtest: anche ETF a leva tripla (TQQQ, SOXL), per vedere cosa succede
 
 Regola, ogni 4 ore:
 1. Per ogni strumento: è sopra la media degli ultimi 20 giorni? Ha guadagnato negli ultimi 7 giorni?
-2. Tiene i 2 migliori che rispettano entrambe le condizioni, metà budget ciascuno; altrimenti liquidità.
+2. Tiene i 2 migliori che rispettano entrambe le condizioni, metà quota ciascuno; altrimenti liquidità.
 3. Stop al -12% dal massimo, sul server di Alpaca. Dopo uno stop quello strumento resta fuori 3 giorni.
 4. Per non pagare commissioni a ogni giro, ribilancia solo se un peso si sposta di oltre 5 punti.
 
@@ -14,7 +14,6 @@ Uso:
     python -m bot.volatile backtest --start 2021-01-01
 """
 import argparse
-import csv
 import json
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -25,7 +24,6 @@ import pandas as pd
 from .backtest import stats
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data" / "volatile"
 
 
 @dataclass(frozen=True)
@@ -37,7 +35,7 @@ class VolatileParams:
     stop_pct: float | None = 0.12
     cooldown_days: int = 3
     band: float = 0.05          # ribilancia solo se il peso si sposta di più di così
-    budget_usd: float = 1000.0
+    budget_usd: float = 5000.0   # quota del bot nel backtest (sul conto: config.ALLOCATIONS)
     cost_bps: float = 25.0      # commissione crypto Alpaca (circa 0,25%) per operazione
     min_trade_usd: float = 5.0
 
@@ -146,7 +144,7 @@ LEVERAGED_VARIANTS = {"TQQQ e SOXL, regola attuale": {}, "senza stop": {"stop_pc
 def backtest_text(crypto_closes: pd.DataFrame | None, lev_closes: pd.DataFrame | None) -> str:
     parts = []
     if crypto_closes is not None and len(crypto_closes):
-        parts += [f"Crypto (BTC, ETH, SOL) dal {crypto_closes.index[0].date()}, budget 1.000 $, commissione 0,25%:", "",
+        parts += [f"Crypto (BTC, ETH, SOL) dal {crypto_closes.index[0].date()}, quota 5.000 $, commissione 0,25%:", "",
                   table(crypto_closes, PARAMS, "BTC/USD", CRYPTO_VARIANTS), ""]
     if lev_closes is not None and len(lev_closes):
         parts += [f"ETF a leva tripla dal {lev_closes.index[0].date()} (solo backtest, mai sul conto):", "",
@@ -154,112 +152,93 @@ def backtest_text(crypto_closes: pd.DataFrame | None, lev_closes: pd.DataFrame |
     return "\n".join(parts)
 
 
-# ---------- esecuzione sul conto paper ----------
+# ---------- esecuzione sul conto paper (sottoconto del bot) ----------
 
-STOP_PREFIX = "vstop-"
-
-
-def to_order_symbol(position_symbol: str) -> str:
-    """'BTCUSD' (posizione) -> 'BTC/USD' (ordini e dati)."""
-    return position_symbol if "/" in position_symbol else position_symbol[:-3] + "/USD"
-
-
-def _append(path: Path, header, row):
-    new = not path.exists()
-    with path.open("a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(header)
-        w.writerow(row)
+BOT = "volatile"
 
 
 def run(dry_run: bool):
     from .alpaca import Alpaca
-    from .config import load_credentials
+    from .config import ALLOCATIONS, load_credentials
+    from .ledger import Ledger
 
     p = PARAMS
-    DATA.mkdir(parents=True, exist_ok=True)
-    state_file, journal, trades = DATA / "state.json", DATA / "journal.csv", DATA / "trades.csv"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
     api = Alpaca(load_credentials())
     print("Bot volatile —", "PAPER (simulato)" if api.is_paper else "REALE")
     now = datetime.now(timezone.utc)
     today = now.date().isoformat()
-    header = ["time", "symbol", "side", "usd", "note"]
 
-    # 1. stop scattati dall'ultima esecuzione
-    if state.get("last_run") and not dry_run:
-        for o in api.closed_orders(state["last_run"]):
-            if (o.get("client_order_id") or "").startswith(STOP_PREFIX) and o.get("status") == "filled":
-                sym = to_order_symbol(o["symbol"])
-                usd = float(o["filled_qty"]) * float(o["filled_avg_price"])
-                _append(trades, header, [o["filled_at"], sym, "stop", f"{usd:.2f}", "stop scattato"])
-                state.setdefault("cooldown", {})[sym] = (now + timedelta(days=p.cooldown_days)).isoformat()
-                state.get("peaks", {}).pop(sym, None)
-    # 2. tolgo gli stop vecchi: li rimetto aggiornati alla fine
+    L = Ledger.load(BOT)
+    state_file = L.folder / "state.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    L.sync_allocation(ALLOCATIONS[BOT])
+    for o in L.apply_fills(api):  # stop scattati dall'ultima volta: quella crypto resta fuori 3 giorni
+        if "-stop-" in o.get("client_order_id", ""):
+            sym = o["symbol"] if "/" in o["symbol"] else o["symbol"][:-3] + "/USD"
+            state.setdefault("cooldown", {})[sym] = (now + timedelta(days=p.cooldown_days)).isoformat()
+            state.get("peaks", {}).pop(sym, None)
+    if L.check_consistency(api, api.account()):
+        state = {}
     if not dry_run:
-        for o in api.open_orders():
-            if (o.get("client_order_id") or "").startswith(STOP_PREFIX):
-                api.cancel_order(o["id"])
+        L.cancel_own(api, "stop")  # li rimetto aggiornati alla fine
 
-    # 3. prezzi e segnali
-    hourly = api.bars(p.symbols, "1Hour", now - timedelta(hours=6), end=now, crypto=True)
-    prices = hourly.sort_values("time").groupby("symbol")["close"].last().to_dict()
+    prices = api.latest_prices(list(p.symbols), crypto=True)
     closes = api.daily_closes(p.symbols, now - timedelta(days=40), end=now, crypto=True)
     closes = closes[closes.index < pd.Timestamp(today)]
     cooldown = {s: u for s, u in state.get("cooldown", {}).items() if datetime.fromisoformat(u) > now}
     state["cooldown"] = cooldown
     weights = target_weights(closes, prices, p, exclude=list(cooldown))
-
-    # 4. quanto vale il budget: 1.000 $ + guadagni/perdite del conto da quando è partito
-    equity = float(api.account()["equity"])
-    state.setdefault("start_equity", equity)
-    state.setdefault("start_date", today)
-    total = p.budget_usd + equity - state["start_equity"]
-    detail = {to_order_symbol(s): d for s, d in api.positions_detail().items()}
-    holdings = {s: d["value"] for s, d in detail.items()}
+    total = L.value(prices)
+    holdings = {s: q * prices[s] for s, q in L.holdings.items()}
     orders = plan(weights, holdings, total, p)
-    print("Prezzi:", {k: round(v, 2) for k, v in prices.items()}, "Pesi:", weights, f"Budget: {total:.2f}")
+    print("Prezzi:", {k: round(v, 2) for k, v in prices.items()}, "Pesi:", weights, f"Sottoconto: {total:.2f}")
 
-    cash_left = total - sum(holdings.values())
-    for sym, side, usd in orders:
-        if dry_run:
-            print("  [prova]", sym, side, round(usd, 2))
+    real = api.positions_detail()
+    sent = []
+    for sym, side, usd in [o for o in orders if o[1] != "buy"]:
+        qty = L.sellable(sym, real.get(sym, {}).get("qty", 0))
+        if side == "sell":
+            qty = min(qty, usd / prices[sym])
+        if dry_run or qty <= 0:
+            print("  [prova]" if dry_run else "  niente da vendere", sym, side, round(usd, 2))
             continue
-        if side == "sell_all":
-            api.close_position(sym.replace("/", ""))
-            cash_left += usd
-        elif side == "sell":
-            api.submit_crypto(sym, "sell", qty=usd / prices[sym])
-            cash_left += usd
-        else:
-            usd = min(usd, max(cash_left, 0))  # mai oltre il budget del bot
-            if usd < p.min_trade_usd:
-                continue
-            api.submit_crypto(sym, "buy", notional=usd)
-            cash_left -= usd
-        _append(trades, header, [now.isoformat(timespec="minutes"), sym, side, f"{usd:.2f}", ""])
+        try:
+            sent.append(api.submit(sym, "sell", L.client_id("sell", sym), qty=qty, tif="gtc")["id"])
+        except Exception as e:
+            print(f"  vendita rifiutata {sym}: {e}")
+    if sent:
+        L.wait_and_apply(api, sent)
+    sent = []
+    for sym, side, usd in [o for o in orders if o[1] == "buy"]:
+        usd = min(usd, L.cash * 0.99)  # mai oltre la propria liquidità
+        if dry_run or usd < p.min_trade_usd:
+            print("  [prova]" if dry_run else "  liquidità insufficiente", sym, side, round(usd, 2))
+            continue
+        try:
+            sent.append(api.submit(sym, "buy", L.client_id("buy", sym), notional=usd, tif="gtc")["id"])
+        except Exception as e:
+            print(f"  acquisto rifiutato {sym}: {e}")
+    if sent:
+        L.wait_and_apply(api, sent)
 
-    # 5. stop aggiornati sul server
     if not dry_run and p.stop_pct:
-        import time
-        time.sleep(3)
-        detail = {to_order_symbol(s): d for s, d in api.positions_detail().items()}
+        real = api.positions_detail()
         peaks = state.get("peaks", {})
-        state["peaks"] = {s: max(peaks.get(s, d["price"]), d["price"]) for s, d in detail.items()}
+        state["peaks"] = {s: max(peaks.get(s, prices[s]), prices[s]) for s in L.holdings if s in prices}
         for sym, peak in state["peaks"].items():
-            stop = peak * (1 - p.stop_pct)
-            if detail[sym]["price"] > stop:
-                api.submit_crypto_stop(sym, detail[sym]["qty"], stop, f"{STOP_PREFIX}{sym.replace('/', '')}-{int(now.timestamp())}")
+            stop, qty = peak * (1 - p.stop_pct), L.sellable(sym, real.get(sym, {}).get("qty", 0))
+            if qty > 0 and prices[sym] > stop:
+                try:  # per le crypto Alpaca accetta lo stop come stop-limit: limite 2% sotto lo stop
+                    api.submit(sym, "sell", L.client_id("stop", sym), qty=qty, type="stop_limit", tif="gtc",
+                               stop_price=stop, limit_price=stop * 0.98)
+                except Exception as e:
+                    print(f"  stop rifiutato {sym}: {e}")
 
     if not dry_run:
-        if state.get("last_journal_date") != today:
-            positions = {s: round(d["value"], 2) for s, d in detail.items()}
-            _append(journal, ["date", "budget_value", "positions"], [today, f"{total:.2f}", json.dumps(positions)])
-            state["last_journal_date"] = today
-        state["last_run"] = now.isoformat()
+        L.write_journal(today, prices)
+        L.save()
         state_file.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
-    print(f"{now:%Y-%m-%d %H:%M} UTC: budget {total:.2f} $, {len(orders)} ordini")
+    print(f"{now:%Y-%m-%d %H:%M} UTC: sottoconto {L.value(prices):.2f} $, {len(orders)} ordini")
 
 
 def main():
