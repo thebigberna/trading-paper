@@ -38,4 +38,12 @@ jobs:
             python -m bot.intraday run --profile 15m
           fi
       - name: Salva il registro
-        run: scripts/commit-data.sh "Bot di giornata 15m: $(date -u '+%F %H:%M')"
+        id: save
+        run: |
+          scripts/commit-data.sh "Bot di giornata 15m: $(date -u '+%F %H:%M')"
+      - name: Aggiorna la dashboard (solo se i dati sono cambiati)
+        if: steps.save.outputs.changed == 'true'
+        uses: ./.github/actions/dashboard
+        with:
+          cf_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cf_account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

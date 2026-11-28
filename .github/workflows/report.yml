@@ -25,9 +25,16 @@ jobs:
           ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: python -m bot.report | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Salva il rapporto e apri una issue per discuterlo
+        id: save
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           month=$(date -u +%Y-%m)
           scripts/commit-data.sh "Rapporto mensile $month"
           gh issue create --title "Rapporto mensile $month" --body-file "data/reports/$month.md"
+      - name: Aggiorna la dashboard (solo se i dati sono cambiati)
+        if: steps.save.outputs.changed == 'true'
+        uses: ./.github/actions/dashboard
+        with:
+          cf_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cf_account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

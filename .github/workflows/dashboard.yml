@@ -1,40 +1,20 @@
-name: Dashboard
+name: Dashboard (a mano)
 
-# Si rigenera dopo ogni esecuzione di un bot (e si può lanciare a mano).
+# Di solito la dashboard si aggiorna da sola dentro ogni bot, solo quando i dati cambiano.
+# Questo serve per rigenerarla a mano.
 on:
-  workflow_run:
-    workflows:
-      - "Bot giornaliero (paper)"
-      - "Bot di giornata (ogni 15 minuti)"
-      - "Bot di giornata (ogni ora, al minuto 35)"
-      - "Bot volatile (crypto, ogni 4 ore)"
-      - "Rapporto mensile"
-    types: [completed]
   workflow_dispatch:
-
-concurrency:
-  group: dashboard
-  cancel-in-progress: true
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    env:
-      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main   # i dati più recenti salvati dai bot
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python -m bot.dashboard
-      # Pagina privata su Cloudflare Pages (protetta da Cloudflare Access, vedi README).
-      - name: Pubblica su Cloudflare Pages
-        if: ${{ env.CF_TOKEN != '' }}
-        uses: cloudflare/wrangler-action@v3
+      - uses: ./.github/actions/dashboard
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy site --project-name=bot-trading-dashboard --branch=main
+          cf_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cf_account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
