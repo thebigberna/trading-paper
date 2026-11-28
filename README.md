@@ -30,6 +30,23 @@ Questa regola serve soprattutto a perdere meno nei crolli lunghi (tipo 2008 o 20
    con l'opzione di prova attiva per vedere cosa farebbe.
 5. Da lì in poi il bot gira da solo ogni giorno feriale alle 16:00 ora italiana e salva i risultati in `data/`.
 
+## Rapporto mensile
+
+Il 5 di ogni mese il bot scrive un rapporto in `data/reports/` e apre una issue su GitHub
+(quindi ti arriva anche un'email). Dentro trovi:
+
+- **il mercato**: come sono andati i 6 ETF a 1, 3 e 6 mesi, quali sono in tendenza e quali ha scelto il bot;
+- **l'andamento**: il conto contro il semplice "compra e tieni SPY", e la perdita massima dal picco;
+- **i difetti osservati**, ciascuno con il perché e una possibile correzione: resta indietro rispetto al mercato,
+  perdita dal picco oltre il 10%, ETF scelti troppo simili tra loro, troppo tempo in difensivo,
+  ETF comprati e rivenduti troppo in fretta;
+- **le varianti**: la stessa strategia con 2 o 4 ETF, momentum a 3 o 12 mesi, media a 100 giorni,
+  ricalcolate sul backtest dal 2016, per vedere se qualcosa avrebbe funzionato meglio.
+
+Il bot non si modifica da solo. Leggiamo il rapporto insieme e, se un difetto si ripete e una correzione
+regge anche sul backtest lungo, cambiamo il codice. Ha senso farlo al massimo ogni 3 mesi: un mese
+di borsa è troppo poco per distinguere un difetto vero dalla sfortuna.
+
 ## File
 
 | File | Cosa contiene |
@@ -37,9 +54,11 @@ Questa regola serve soprattutto a perdere meno nei crolli lunghi (tipo 2008 o 20
 | `bot/strategy.py` | la regola di scelta degli ETF |
 | `bot/config.py` | i parametri (ETF, quanti tenerne, finestre di calcolo) |
 | `bot/run.py` | l'esecuzione giornaliera sul conto |
+| `bot/report.py` | il rapporto mensile con difetti e varianti |
 | `bot/backtest.py` | la simulazione sui dati storici, confrontata con "compra e tieni SPY" |
 | `data/journal.csv` | il valore del conto giorno per giorno |
 | `data/trades.csv` | ogni ordine inviato |
+| `data/reports/` | i rapporti mensili |
 | `data/backtest.md` | l'ultimo risultato del backtest |
 
 ## Sicurezza
