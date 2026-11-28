@@ -1,0 +1,22 @@
+name: Dashboard (a mano)
+
+# Di solito la dashboard si aggiorna da sola dentro ogni bot, solo quando i dati cambiano.
+# Questo serve per rigenerarla a mano.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - uses: ./.github/actions/dashboard

@@ -1,0 +1,40 @@
+name: Rapporto mensile
+
+on:
+  schedule:
+    # Il 5 di ogni mese alle 22:00 UTC: il ribilanciamento del mese è già fatto.
+    - cron: "0 22 5 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Scrivi il rapporto
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: python -m bot.report | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Salva il rapporto e apri una issue per discuterlo
+        id: save
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          month=$(date -u +%Y-%m)
+          scripts/commit-data.sh "Rapporto mensile $month"
+          gh issue create --title "Rapporto mensile $month" --body-file "data/reports/$month.md"
+      - name: Aggiorna la dashboard (solo se i dati sono cambiati)
+        if: steps.save.outputs.changed == 'true'
+        continue-on-error: true  # se un'altra pubblicazione è in corso, ci pensa il prossimo giro
+        uses: ./.github/actions/dashboard

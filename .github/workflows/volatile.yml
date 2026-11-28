@@ -1,0 +1,48 @@
+name: Bot volatile (crypto, ogni 4 ore)
+
+on:
+  schedule:
+    - cron: "7 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo prova, senza inviare ordini"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: volatile
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Esegui il bot
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python -m bot.volatile run --dry-run
+          else
+            python -m bot.volatile run
+          fi
+      - name: Salva il registro
+        id: save
+        run: |
+          scripts/commit-data.sh "Bot volatile: $(date -u '+%F %H:%M')"
+      - name: Aggiorna la dashboard (solo se i dati sono cambiati)
+        if: steps.save.outputs.changed == 'true'
+        continue-on-error: true  # se un'altra pubblicazione è in corso, ci pensa il prossimo giro
+        uses: ./.github/actions/dashboard

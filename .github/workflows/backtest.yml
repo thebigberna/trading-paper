@@ -1,0 +1,45 @@
+name: Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "Data di inizio (AAAA-MM-GG)"
+        default: "2016-01-01"
+      intraday_start:
+        description: "Inizio del backtest del bot di giornata (AAAA-MM-GG)"
+        default: "2024-01-01"
+
+permissions:
+  contents: write
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Calcola il backtest
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          python -m bot.backtest --start "${{ inputs.start }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Backtest del bot di giornata (dati a 5 minuti, conto del bot mensile)
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          python -m bot.intraday backtest --start "${{ inputs.intraday_start }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Backtest del bot volatile (crypto ed ETF a leva)
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          python -m bot.volatile backtest --start 2021-01-01 >> "$GITHUB_STEP_SUMMARY"
+      - name: Salva il risultato
+        run: |
+          scripts/commit-data.sh "Backtest dal ${{ inputs.start }}"

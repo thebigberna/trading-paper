@@ -1,0 +1,12 @@
+name: Aggiorna la dashboard
+description: Rigenera la pagina e la pubblica su GitHub Pages.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python -m bot.dashboard
+    - uses: actions/configure-pages@v5
+    - uses: actions/upload-pages-artifact@v3
+      with:
+        path: site
+    - uses: actions/deploy-pages@v4

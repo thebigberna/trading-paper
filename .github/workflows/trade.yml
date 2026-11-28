@@ -1,0 +1,50 @@
+name: Bot mensile e Momentum (paper)
+
+on:
+  schedule:
+    # 15:00 UTC = 16:00 ora italiana (17:00 d'estate): la borsa USA è sempre aperta a quest'ora.
+    - cron: "0 15 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo prova, senza inviare ordini"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: trading-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Esegui il bot
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e  # se un bot si ferma per errore, l'altro gira comunque
+          flag=""; [ "${{ inputs.dry_run }}" = "true" ] && flag="--dry-run"
+          python -m bot.run $flag; a=$?
+          python -m bot.momentum run $flag; b=$?
+          exit $(( a | b ))
+      - name: Salva il registro nel repository
+        if: ${{ !cancelled() }}
+        id: save
+        run: |
+          scripts/commit-data.sh "Registro del $(date -u +%F)"
+      - name: Aggiorna la dashboard (solo se i dati sono cambiati)
+        if: steps.save.outputs.changed == 'true'
+        continue-on-error: true  # se un'altra pubblicazione è in corso, ci pensa il prossimo giro
+        uses: ./.github/actions/dashboard
