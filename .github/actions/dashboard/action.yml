@@ -1,18 +1,12 @@
 name: Aggiorna la dashboard
-description: Rigenera la pagina e la pubblica su Cloudflare Pages (se il token è configurato).
-inputs:
-  cf_token:
-    required: false
-  cf_account:
-    required: false
+description: Rigenera la pagina e la pubblica su GitHub Pages.
 runs:
   using: composite
   steps:
     - shell: bash
       run: python -m bot.dashboard
-    - if: ${{ inputs.cf_token != '' }}
-      uses: cloudflare/wrangler-action@v3
+    - uses: actions/configure-pages@v5
+    - uses: actions/upload-pages-artifact@v3
       with:
-        apiToken: ${{ inputs.cf_token }}
-        accountId: ${{ inputs.cf_account }}
-        command: pages deploy site --project-name=bot-trading-dashboard --branch=main
+        path: site
+    - uses: actions/deploy-pages@v4

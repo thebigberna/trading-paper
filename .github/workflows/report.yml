@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
   issues: write
 
 jobs:
@@ -34,7 +36,5 @@ jobs:
           gh issue create --title "Rapporto mensile $month" --body-file "data/reports/$month.md"
       - name: Aggiorna la dashboard (solo se i dati sono cambiati)
         if: steps.save.outputs.changed == 'true'
+        continue-on-error: true  # se un'altra pubblicazione è in corso, ci pensa il prossimo giro
         uses: ./.github/actions/dashboard
-        with:
-          cf_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          cf_account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

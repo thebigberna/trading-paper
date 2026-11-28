@@ -66,6 +66,20 @@ GitHub può ritardare un'esecuzione di 5-15 minuti; il backtest ne tiene conto.
    con l'opzione di prova attiva per vedere cosa farebbe.
 5. Da lì in poi il bot gira da solo ogni giorno feriale alle 16:00 ora italiana e salva i risultati in `data/`.
 
+## Dashboard
+
+Una pagina web con l'andamento di tutti i bot, il confronto con "compra e tieni SPY", cosa tiene
+ogni bot e le ultime operazioni. Si rigenera da sola ogni volta che un bot salva dati nuovi e si apre
+da telefono o computer all'indirizzo `https://<utente>.github.io/trading-paper/`.
+
+Per attivarla (una volta sola):
+
+1. **Settings → General → Danger Zone → Change visibility → Public.** Con il piano gratuito GitHub Pages
+   funziona solo sui repository pubblici: chiunque abbia il link vede codice, dashboard e registri.
+   Le chiavi Alpaca restano segrete (sono nei Secrets, mai nel codice).
+2. **Settings → Pages → Build and deployment → Source: GitHub Actions.**
+3. In **Actions** lancia "Dashboard (a mano)" per la prima pubblicazione.
+
 ## Rapporto mensile
 
 Il 5 di ogni mese viene scritto un rapporto in `data/reports/` e apre una issue su GitHub
@@ -99,6 +113,7 @@ di borsa è troppo poco per distinguere un difetto vero dalla sfortuna.
 | `bot/backtest.py` | la simulazione sui dati storici, confrontata con "compra e tieni SPY" |
 | `data/journal.csv` | il valore del conto giorno per giorno |
 | `data/trades.csv` | ogni ordine inviato |
+| `bot/dashboard.py` | la pagina della dashboard |
 | `data/reports/` | i rapporti mensili |
 | `data/backtest.md` | l'ultimo risultato del backtest |
 
