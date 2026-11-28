@@ -146,14 +146,55 @@ def variants_table(closes: pd.DataFrame, p: StrategyParams) -> str:
     return "\n".join(rows)
 
 
+def _series(journal: pd.DataFrame, col: str) -> pd.Series:
+    if journal.empty or col not in journal:
+        return pd.Series(dtype=float)
+    return pd.Series(journal[col].astype(float).values, index=pd.to_datetime(journal["date"])).sort_index()
+
+
+def comparison_table(closes: pd.DataFrame, bots: dict) -> str:
+    """bots: nome -> (serie del valore, numero di operazioni)."""
+    rows = ["| Bot | Dall'inizio | Ultimi 30 giorni | Perdita massima | Operazioni | Dal |", "|---|---|---|---|---|---|"]
+    starts = []
+    for name, (s, n) in bots.items():
+        if len(s) < 2:
+            rows.append(f"| {name} | n/d | n/d | n/d | {n} | ancora nessun dato |")
+            continue
+        starts.append(s.index[0])
+        month_ago = s[s.index <= s.index[-1] - pd.Timedelta(days=30)]
+        last30 = s.iloc[-1] / month_ago.iloc[-1] - 1 if len(month_ago) else None
+        rows.append(f"| {name} | {pct(s.iloc[-1] / s.iloc[0] - 1)} | {pct(last30)} | "
+                    f"{pct((s / s.cummax() - 1).min())} | {n} | {s.index[0].date()} |")
+    if starts:
+        spy = closes["SPY"].dropna()
+        spy = spy[spy.index >= min(starts)]
+        if len(spy) > 1:
+            rows.append(f"| *compra e tieni SPY* | {pct(spy.iloc[-1] / spy.iloc[0] - 1)} | | "
+                        f"{pct((spy / spy.cummax() - 1).min())} | 1 | {spy.index[0].date()} |")
+    return "\n".join(rows)
+
+
 def build_report(closes: pd.DataFrame, journal: pd.DataFrame, trades: pd.DataFrame,
-                 p: StrategyParams = PARAMS, month: str | None = None) -> str:
+                 p: StrategyParams = PARAMS, month: str | None = None,
+                 bots: dict | None = None, intraday_bars: pd.DataFrame | None = None) -> str:
     month = month or closes.index[-1].strftime("%Y-%m")
     market, weights = market_table(closes, p)
     perf_text, perf = performance(journal, closes)
     notes = diagnostics(closes, weights, perf, trades, journal, p)
+    extra = []
+    if bots:
+        extra += ["## Confronto dei bot sul conto simulato", "",
+                  "I bot di giornata usano un budget di 3.000 $: il valore è calcolato su quel budget.", "",
+                  comparison_table(closes, bots), ""]
+    if intraday_bars is not None and len(intraday_bars):
+        from .intraday import intraday_table
+        since = intraday_bars["time"].min().date()
+        extra += [f"## Bot di giornata: versioni a confronto (backtest dal {since})", "",
+                  "Stessa regola, cambia solo quanto spesso controlla o quanto dura il range di apertura.", "",
+                  intraday_table(intraday_bars), ""]
     return "\n".join([
         f"# Rapporto mensile {month}", "",
+        *extra,
         "## Il mercato", "", market, "",
         "## Come sta andando il bot", "", perf_text, "",
         "## Difetti osservati e possibili correzioni", "",
@@ -187,7 +228,19 @@ def main():
     journal = read_csv(DATA / "journal.csv", ["date", "equity", "cash", "positions", "action"])
     trades = read_csv(DATA / "trades.csv", ["date", "symbol", "side", "usd", "order_id"])
     month = datetime.now(timezone.utc).strftime("%Y-%m")
-    text = build_report(closes, journal, trades, PARAMS, month)
+    bots = {"Mensile (ETF + stop)": (_series(journal, "equity"), len(trades))}
+    for prof, label in (("15m", "Giornata, ogni 15 minuti"), ("1h", "Giornata, ogni ora")):
+        j = read_csv(DATA / f"intraday-{prof}" / "journal.csv", ["date", "budget_value"])
+        tr = read_csv(DATA / f"intraday-{prof}" / "trades.csv", ["date"])
+        bots[label] = (_series(j, "budget_value"), len(tr))
+    intraday_bars = None
+    if not args.csv:
+        try:
+            from datetime import timedelta
+            intraday_bars = api.bars(("SPY", "QQQ"), "5Min", datetime.now(timezone.utc) - timedelta(days=182))
+        except Exception as e:  # il rapporto deve uscire comunque
+            print("Backtest di giornata non disponibile:", e)
+    text = build_report(closes, journal, trades, PARAMS, month, bots, intraday_bars)
     out = DATA / "reports" / f"{month}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text)

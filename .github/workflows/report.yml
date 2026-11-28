@@ -29,9 +29,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           month=$(date -u +%Y-%m)
-          git config user.name "trading-bot"
-          git config user.email "trading-bot@users.noreply.github.com"
-          git add data/reports/
-          git diff --cached --quiet || git commit -m "Rapporto mensile $month"
-          git push
+          scripts/commit-data.sh "Rapporto mensile $month"
           gh issue create --title "Rapporto mensile $month" --body-file "data/reports/$month.md"

@@ -6,6 +6,9 @@ on:
       start:
         description: "Data di inizio (AAAA-MM-GG)"
         default: "2016-01-01"
+      intraday_start:
+        description: "Inizio del backtest del bot di giornata (AAAA-MM-GG)"
+        default: "2024-01-01"
 
 permissions:
   contents: write
@@ -25,10 +28,12 @@ jobs:
           ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: |
           python -m bot.backtest --start "${{ inputs.start }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Backtest del bot di giornata (dati a 5 minuti, conto del bot mensile)
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          python -m bot.intraday backtest --start "${{ inputs.intraday_start }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Salva il risultato
         run: |
-          git config user.name "trading-bot"
-          git config user.email "trading-bot@users.noreply.github.com"
-          git add data/backtest.md
-          git diff --cached --quiet || git commit -m "Backtest dal ${{ inputs.start }}"
-          git push
+          scripts/commit-data.sh "Backtest dal ${{ inputs.start }}"

@@ -74,12 +74,13 @@ class Alpaca:
         r.raise_for_status()
         return r.json()
 
-    def daily_closes(self, symbols, start: datetime, end: datetime | None = None) -> pd.DataFrame:
-        """Chiusure giornaliere corrette per split e dividendi."""
+    def bars(self, symbols, timeframe: str, start: datetime, end: datetime | None = None,
+             feed: str | None = None) -> pd.DataFrame:
+        """Barre OHLC in formato lungo: colonne time, symbol, open, high, low, close."""
         end = end or datetime.now(timezone.utc) - timedelta(minutes=20)
         params = {
-            "symbols": ",".join(symbols), "timeframe": "1Day", "adjustment": "all",
-            "feed": self.c.data_feed, "limit": 10000,
+            "symbols": ",".join(symbols), "timeframe": timeframe, "adjustment": "all",
+            "feed": feed or self.c.data_feed, "limit": 10000,
             "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
@@ -96,14 +97,42 @@ class Alpaca:
                     continue
                 raise
             for sym, bars in (data.get("bars") or {}).items():
-                rows += [(b["t"][:10], sym, float(b["c"])) for b in bars]
+                rows += [(b["t"], sym, float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]))
+                         for b in bars]
             token = data.get("next_page_token")
             if not token:
                 break
             params["page_token"] = token
         if not rows:
             raise RuntimeError("Nessun dato di prezzo ricevuto da Alpaca.")
-        df = pd.DataFrame(rows, columns=["date", "symbol", "close"])
+        df = pd.DataFrame(rows, columns=["time", "symbol", "open", "high", "low", "close"])
+        df["time"] = pd.to_datetime(df["time"], utc=True)
+        return df.sort_values(["symbol", "time"]).reset_index(drop=True)
+
+    def daily_closes(self, symbols, start: datetime, end: datetime | None = None) -> pd.DataFrame:
+        """Chiusure giornaliere corrette per split e dividendi (righe = date, colonne = simboli)."""
+        df = self.bars(symbols, "1Day", start, end)
+        df["date"] = df["time"].dt.strftime("%Y-%m-%d")
         out = df.pivot_table(index="date", columns="symbol", values="close", aggfunc="last")
         out.index = pd.to_datetime(out.index)
         return out.sort_index()
+
+    def submit_entry_with_stop(self, symbol: str, qty: int, stop: float, client_id: str):
+        """Acquisto a mercato con stop già agganciato (ordine OTO): lo stop vive sul server di Alpaca."""
+        body = {"symbol": symbol, "side": "buy", "type": "market", "time_in_force": "day",
+                "qty": str(int(qty)), "order_class": "oto",
+                "stop_loss": {"stop_price": f"{stop:.2f}"}, "client_order_id": client_id}
+        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_all_orders(self):
+        r = self.s.delete(f"{self.c.base_url}/v2/orders", timeout=30)
+        if r.status_code not in (200, 207, 204):
+            r.raise_for_status()
+
+    def close_all_positions(self):
+        r = self.s.delete(f"{self.c.base_url}/v2/positions", params={"cancel_orders": "true"}, timeout=30)
+        if r.status_code not in (200, 207, 204):
+            r.raise_for_status()
+        return r.json() if r.content else []

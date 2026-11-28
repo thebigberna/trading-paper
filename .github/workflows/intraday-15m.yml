@@ -1,0 +1,41 @@
+name: Bot di giornata (ogni 15 minuti)
+
+on:
+  schedule:
+    # Fascia larga in UTC per coprire ora solare e legale: il bot controlla da solo se la borsa è aperta.
+    - cron: "*/15 13-20 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo prova, senza inviare ordini"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: intraday-15m
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Esegui il bot
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_INTRADAY15_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_INTRADAY15_SECRET }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python -m bot.intraday run --profile 15m --dry-run
+          else
+            python -m bot.intraday run --profile 15m
+          fi
+      - name: Salva il registro
+        run: scripts/commit-data.sh "Bot di giornata 15m: $(date -u '+%F %H:%M')"
