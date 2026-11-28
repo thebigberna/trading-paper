@@ -41,6 +41,22 @@ class ReportTest(unittest.TestCase):
         self.assertIn("ancora nessun dato", text)
         self.assertIn("ogni 15 minuti", text)
 
+    def test_main_writes_report_file(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        import bot.report as report
+        with tempfile.TemporaryDirectory() as d:
+            csv = Path(d) / "prezzi.csv"
+            synthetic(days=900).to_csv(csv)
+            with mock.patch.object(report, "DATA", Path(d)), mock.patch.object(sys, "argv", ["report", "--csv", str(csv)]):
+                report.main()
+            files = list((Path(d) / "reports").glob("*.md"))
+            self.assertEqual(len(files), 1)
+            self.assertIn("Rapporto mensile", files[0].read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

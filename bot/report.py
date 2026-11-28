@@ -233,6 +233,7 @@ def main():
         symbols = sorted(set(PARAMS.all_symbols).union(*(v.get("universe", ()) for v in VARIANTS.values())))
         closes = api.daily_closes(symbols,
                                   start=datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc))
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
     journal = read_csv(DATA / "mensile" / "journal.csv", ["date", "value", "flow", "segment", "positions", "note"])
     trades = read_csv(DATA / "mensile" / "trades.csv", ["time", "symbol", "side", "qty", "price", "usd", "kind"])
     trades = trades.rename(columns={"time": "date"})
