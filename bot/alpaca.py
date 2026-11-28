@@ -75,22 +75,26 @@ class Alpaca:
         return r.json()
 
     def bars(self, symbols, timeframe: str, start: datetime, end: datetime | None = None,
-             feed: str | None = None) -> pd.DataFrame:
+             feed: str | None = None, crypto: bool = False) -> pd.DataFrame:
         """Barre OHLC in formato lungo: colonne time, symbol, open, high, low, close."""
         end = end or datetime.now(timezone.utc) - timedelta(minutes=20)
         params = {
-            "symbols": ",".join(symbols), "timeframe": timeframe, "adjustment": "all",
-            "feed": feed or self.c.data_feed, "limit": 10000,
+            "symbols": ",".join(symbols), "timeframe": timeframe, "limit": 10000,
             "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
+        if crypto:
+            url = f"{DATA_URL}/v1beta3/crypto/us/bars"
+        else:
+            url = f"{DATA_URL}/v2/stocks/bars"
+            params.update(adjustment="all", feed=feed or self.c.data_feed)
         rows = []
         while True:
             try:
-                data = self._get(f"{DATA_URL}/v2/stocks/bars", **params)
+                data = self._get(url, **params)
             except requests.HTTPError as e:
                 # Il feed "sip" può non essere incluso nel piano gratuito: ripiego su "iex".
-                if params["feed"] != "iex" and e.response is not None and e.response.status_code in (402, 403):
+                if params.get("feed", "iex") != "iex" and e.response is not None and e.response.status_code in (402, 403):
                     params["feed"] = "iex"
                     rows = []
                     params.pop("page_token", None)
@@ -109,9 +113,10 @@ class Alpaca:
         df["time"] = pd.to_datetime(df["time"], utc=True)
         return df.sort_values(["symbol", "time"]).reset_index(drop=True)
 
-    def daily_closes(self, symbols, start: datetime, end: datetime | None = None) -> pd.DataFrame:
+    def daily_closes(self, symbols, start: datetime, end: datetime | None = None,
+                     crypto: bool = False) -> pd.DataFrame:
         """Chiusure giornaliere corrette per split e dividendi (righe = date, colonne = simboli)."""
-        df = self.bars(symbols, "1Day", start, end)
+        df = self.bars(symbols, "1Day", start, end, crypto=crypto)
         df["date"] = df["time"].dt.strftime("%Y-%m-%d")
         out = df.pivot_table(index="date", columns="symbol", values="close", aggfunc="last")
         out.index = pd.to_datetime(out.index)
@@ -136,3 +141,27 @@ class Alpaca:
         if r.status_code not in (200, 207, 204):
             r.raise_for_status()
         return r.json() if r.content else []
+
+    # ---------- crypto ----------
+    # Alpaca scrive i simboli crypto come "BTC/USD" negli ordini e nei dati, "BTCUSD" nelle posizioni.
+
+    def submit_crypto(self, symbol: str, side: str, notional: float | None = None, qty: float | None = None):
+        body = {"symbol": symbol, "side": side, "type": "market", "time_in_force": "gtc"}
+        if notional is not None:
+            body["notional"] = f"{notional:.2f}"
+        else:
+            body["qty"] = f"{qty:.9f}".rstrip("0").rstrip(".")
+        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
+        r.raise_for_status()
+        return r.json()
+
+    def submit_crypto_stop(self, symbol: str, qty: float, stop: float, client_id: str):
+        """Per le crypto Alpaca accetta lo stop solo come stop-limit: il limite è il 2% sotto lo stop,
+        così in un crollo veloce l'ordine ha margine per essere eseguito."""
+        body = {"symbol": symbol, "side": "sell", "type": "stop_limit", "time_in_force": "gtc",
+                "qty": f"{qty:.9f}".rstrip("0").rstrip("."),
+                "stop_price": f"{stop:.2f}", "limit_price": f"{stop * 0.98:.2f}",
+                "client_order_id": client_id}
+        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
+        r.raise_for_status()
+        return r.json()

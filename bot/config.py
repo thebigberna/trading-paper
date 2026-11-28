@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class StrategyParams:
-    # ETF molto liquidi: azioni USA, Nasdaq, small cap, azioni estere, oro, titoli di Stato lunghi.
-    universe: tuple = ("SPY", "QQQ", "IWM", "EFA", "GLD", "TLT")
+    # ETF molto liquidi quotati negli USA: azioni USA, Nasdaq, small cap, Europa, Italia,
+    # oro, titoli di Stato USA lunghi. VGK ed EWI sono in dollari: conta anche il cambio euro/dollaro.
+    universe: tuple = ("SPY", "QQQ", "IWM", "VGK", "EWI", "GLD", "TLT")
     # Dove va la parte "non investita": ETF di titoli di Stato USA a 1-3 mesi (quasi liquidità).
     defensive: str = "BIL"
     top_n: int = 3              # quanti ETF tenere al massimo

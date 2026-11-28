@@ -10,6 +10,7 @@ Uso:
     python -m bot.report --csv prezzi.csv
 """
 import argparse
+from datetime import timedelta
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -32,6 +33,8 @@ VARIANTS = {
     "momentum 3 mesi": {"momentum_days": 63},
     "momentum 12 mesi": {"momentum_days": 252},
     "media 100 giorni": {"sma_days": 100},
+    "senza Europa (EFA al posto di VGK ed EWI)": {"universe": ("SPY", "QQQ", "IWM", "EFA", "GLD", "TLT")},
+    "Europa larga (VGK, EZU, EWI, EWG)": {"universe": ("SPY", "QQQ", "IWM", "VGK", "EZU", "EWI", "EWG", "GLD", "TLT")},
     "senza stop": {"stop_pct": None},
     "stop al -5%": {"stop_pct": 0.05},
 }
@@ -176,7 +179,8 @@ def comparison_table(closes: pd.DataFrame, bots: dict) -> str:
 
 def build_report(closes: pd.DataFrame, journal: pd.DataFrame, trades: pd.DataFrame,
                  p: StrategyParams = PARAMS, month: str | None = None,
-                 bots: dict | None = None, intraday_bars: pd.DataFrame | None = None) -> str:
+                 bots: dict | None = None, intraday_bars: pd.DataFrame | None = None,
+                 volatile_text: str | None = None) -> str:
     month = month or closes.index[-1].strftime("%Y-%m")
     market, weights = market_table(closes, p)
     perf_text, perf = performance(journal, closes)
@@ -192,6 +196,8 @@ def build_report(closes: pd.DataFrame, journal: pd.DataFrame, trades: pd.DataFra
         extra += [f"## Bot di giornata: versioni a confronto (backtest dal {since})", "",
                   "Stessa regola, cambia solo quanto spesso controlla o quanto dura il range di apertura.", "",
                   intraday_table(intraday_bars), ""]
+    if volatile_text:
+        extra += ["## Bot volatile: crypto ed ETF a leva (backtest ultimi 3 anni)", "", volatile_text, ""]
     return "\n".join([
         f"# Rapporto mensile {month}", "",
         *extra,
@@ -223,7 +229,8 @@ def main():
         from .alpaca import Alpaca
         from .config import load_credentials
         api = Alpaca(load_credentials())
-        closes = api.daily_closes(PARAMS.all_symbols,
+        symbols = sorted(set(PARAMS.all_symbols).union(*(v.get("universe", ()) for v in VARIANTS.values())))
+        closes = api.daily_closes(symbols,
                                   start=datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc))
     journal = read_csv(DATA / "journal.csv", ["date", "equity", "cash", "positions", "action"])
     trades = read_csv(DATA / "trades.csv", ["date", "symbol", "side", "usd", "order_id"])
@@ -233,14 +240,23 @@ def main():
         j = read_csv(DATA / f"intraday-{prof}" / "journal.csv", ["date", "budget_value"])
         tr = read_csv(DATA / f"intraday-{prof}" / "trades.csv", ["date"])
         bots[label] = (_series(j, "budget_value"), len(tr))
-    intraday_bars = None
+    vj = read_csv(DATA / "volatile" / "journal.csv", ["date", "budget_value"])
+    vt = read_csv(DATA / "volatile" / "trades.csv", ["time"])
+    bots["Volatile (crypto)"] = (_series(vj, "budget_value"), len(vt))
+    intraday_bars, volatile_text = None, None
     if not args.csv:
         try:
-            from datetime import timedelta
+            from .volatile import LEVERAGED, PARAMS as VP, backtest_text
+            start = datetime.now(timezone.utc) - timedelta(days=3 * 365)
+            volatile_text = backtest_text(api.daily_closes(VP.symbols, start, crypto=True),
+                                          api.daily_closes(LEVERAGED.symbols + ("QQQ",), start))
+        except Exception as e:
+            print("Backtest volatile non disponibile:", e)
+        try:
             intraday_bars = api.bars(("SPY", "QQQ"), "5Min", datetime.now(timezone.utc) - timedelta(days=182))
         except Exception as e:  # il rapporto deve uscire comunque
             print("Backtest di giornata non disponibile:", e)
-    text = build_report(closes, journal, trades, PARAMS, month, bots, intraday_bars)
+    text = build_report(closes, journal, trades, PARAMS, month, bots, intraday_bars, volatile_text)
     out = DATA / "reports" / f"{month}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text)

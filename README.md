@@ -4,9 +4,12 @@ Tre bot che girano in parallelo su conti simulati diversi, per capire con i nume
 
 | Bot | Cosa fa | Quanto spesso |
 |---|---|---|
-| **Mensile** | ruota tra 6 ETF in tendenza, con stop al -10% | ribilancia una volta al mese, controlla una volta al giorno |
+| **Mensile** | ruota tra 7 ETF in tendenza (USA, Europa, Italia, oro, titoli di Stato), con stop al -10% | ribilancia una volta al mese, controlla una volta al giorno |
 | **Giornata 15m** | rottura del range di apertura su SPY e QQQ, chiude tutto la sera | ogni 15 minuti in orario di borsa |
 | **Giornata 1h** | stessa regola | ogni ora |
+| **Volatile** | Bitcoin, Ethereum, Solana in tendenza, stop al -12%, budget 1.000 $ | ogni 4 ore, anche nel weekend |
+
+Nel backtest il bot volatile viene provato anche sugli ETF a leva tripla (TQQQ, SOXL), ma solo sui dati storici.
 
 Bot di trading **simulato** su [Alpaca Paper Trading](https://alpaca.markets/): soldi finti, prezzi veri.
 Lo scopo è vedere per qualche mese come si comporta una regola semplice, prima di decidere se rischiare soldi veri.
@@ -15,8 +18,9 @@ Lo scopo è vedere per qualche mese come si comporta una regola semplice, prima 
 
 ## La strategia, in parole semplici
 
-Ogni primo giorno di borsa del mese il bot guarda 6 ETF molto diffusi
-(SPY azioni USA, QQQ Nasdaq, IWM small cap, EFA azioni estere, GLD oro, TLT titoli di Stato lunghi):
+Ogni primo giorno di borsa del mese il bot guarda 7 ETF molto diffusi quotati negli USA
+(SPY azioni USA, QQQ Nasdaq, IWM small cap, VGK Europa, EWI Italia, GLD oro, TLT titoli di Stato lunghi).
+VGK ed EWI sono in dollari, quindi il risultato dipende anche dal cambio euro/dollaro:
 
 1. scarta quelli in calo: prezzo sotto la media degli ultimi 200 giorni, oppure in perdita negli ultimi 6 mesi;
 2. dei rimasti tiene i 3 andati meglio negli ultimi 6 mesi, un terzo del capitale ciascuno;
@@ -51,12 +55,13 @@ GitHub può ritardare un'esecuzione di 5-15 minuti; il backtest ne tiene conto.
 ## Come attivarlo
 
 1. Crea un account su alpaca.markets (basta l'email) e apri la sezione **Paper Trading**.
-2. Crea tre conti paper: uno per il bot mensile (100.000 $) e due per i bot di giornata (30.000 $ ciascuno).
+2. Crea quattro conti paper: uno per il bot mensile (100.000 $) due per i bot di giornata (30.000 $ ciascuno) e uno per il bot volatile (qualsiasi cifra: ne usa solo 1.000 $).
    Per ognuno genera una coppia di chiavi API (Key e Secret).
 3. Nel repository GitHub: **Settings → Secrets and variables → Actions → New repository secret**, crea:
    - `ALPACA_API_KEY`, `ALPACA_API_SECRET` (bot mensile)
    - `ALPACA_INTRADAY15_KEY`, `ALPACA_INTRADAY15_SECRET` (giornata, 15 minuti)
    - `ALPACA_INTRADAY1H_KEY`, `ALPACA_INTRADAY1H_SECRET` (giornata, 1 ora)
+   - `ALPACA_CRYPTO_KEY`, `ALPACA_CRYPTO_SECRET` (bot volatile, un quarto conto paper)
 4. In **Actions** lancia a mano "Backtest" per vedere come sarebbe andata dal 2016, e "Bot giornaliero"
    con l'opzione di prova attiva per vedere cosa farebbe.
 5. Da lì in poi il bot gira da solo ogni giorno feriale alle 16:00 ora italiana e salva i risultati in `data/`.
@@ -89,6 +94,7 @@ di borsa è troppo poco per distinguere un difetto vero dalla sfortuna.
 | `bot/run.py` | l'esecuzione giornaliera sul conto |
 | `bot/intraday.py` | il bot di giornata e il suo backtest |
 | `data/intraday-15m/`, `data/intraday-1h/` | registro e operazioni dei bot di giornata |
+| `bot/volatile.py` | il bot volatile (crypto) e il backtest con ETF a leva |
 | `bot/report.py` | il rapporto mensile con difetti e varianti |
 | `bot/backtest.py` | la simulazione sui dati storici, confrontata con "compra e tieni SPY" |
 | `data/journal.csv` | il valore del conto giorno per giorno |

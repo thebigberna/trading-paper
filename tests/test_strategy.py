@@ -13,7 +13,8 @@ P = StrategyParams()
 def synthetic(days=800, seed=0):
     rng = np.random.default_rng(seed)
     idx = pd.bdate_range("2020-01-01", periods=days)
-    drift = {"SPY": 0.0005, "QQQ": 0.0007, "IWM": 0.0002, "EFA": -0.0003,
+    drift = {"SPY": 0.0005, "QQQ": 0.0007, "IWM": 0.0002, "EFA": -0.0003, "VGK": -0.0002,
+             "EWI": 0.0003, "EZU": -0.0001, "EWG": 0.0001,
              "GLD": 0.0001, "TLT": -0.0006, "BIL": 0.0001}
     data = {s: 100 * np.exp(np.cumsum(d + rng.normal(0, 0.01, days))) for s, d in drift.items()}
     return pd.DataFrame(data, index=idx)
