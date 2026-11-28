@@ -62,7 +62,7 @@ Nel backtest la stessa regola è provata anche su ETF a leva tripla (TQQQ, SOXL)
 1. Crea un account su alpaca.markets (basta l'email) e apri **Paper Trading** con 100.000 $.
 2. Genera le chiavi API del conto paper (Key e Secret).
 3. Nel repository GitHub: **Settings → Secrets and variables → Actions → New repository secret**,
-   crea `ALPACA_API_KEY` e `ALPACA_API_SECRET`.
+   crea `ALPACA_KEY` e `ALPACA_SECRET` (le chiavi del conto paper).
 4. In **Actions** lancia a mano "Backtest" e ogni bot con l'opzione di prova attiva.
 5. Da lì in poi i bot girano da soli e salvano tutto in `data/`.
 
