@@ -186,9 +186,14 @@ def main():
     acct = api.account()
     positions = api.positions()
     if not args.dry_run and state.get("last_journal_date") != today:
-        append_csv(JOURNAL, ["date", "equity", "cash", "positions", "action"],
+        try:  # prezzo di SPY per il confronto "compra e tieni" nella dashboard
+            spy = api.bars(["SPY"], "1Day", datetime.now(timezone.utc) - timedelta(days=7),
+                           end=datetime.now(timezone.utc), feed="iex")["close"].iloc[-1]
+        except Exception:
+            spy = ""
+        append_csv(JOURNAL, ["date", "equity", "cash", "positions", "action", "spy"],
                    [today, acct["equity"], acct["cash"],
-                    json.dumps({k: round(v, 2) for k, v in sorted(positions.items())}), action])
+                    json.dumps({k: round(v, 2) for k, v in sorted(positions.items())}), action, spy])
         state["last_journal_date"] = today
         state.setdefault("start_equity", float(acct["equity"]))
         state.setdefault("start_date", today)
