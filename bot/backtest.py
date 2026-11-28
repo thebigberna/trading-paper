@@ -26,22 +26,36 @@ def simulate(closes: pd.DataFrame, p: StrategyParams) -> pd.Series:
     first_days = closes.index[np.r_[True, months[1:] != months[:-1]]]
 
     value = 1.0
-    holdings = {}  # simbolo -> valore
+    holdings = {}  # simbolo -> valore ("CASH" = liquidità dopo uno stop, rendimento zero)
+    peaks = {}     # simbolo -> prezzo massimo da quando lo teniamo
     curve = []
     started = False
     for day in closes.index:
         if holdings:
             for sym in holdings:
-                holdings[sym] *= 1 + rets.at[day, sym]
+                if sym != "CASH":
+                    holdings[sym] *= 1 + rets.at[day, sym]
             value = sum(holdings.values())
+            # Stop di protezione, approssimato sulla chiusura (nella realtà può andare un po' peggio).
+            if p.stop_pct:
+                for sym in [s for s in holdings if s not in ("CASH", p.defensive)]:
+                    price = closes.at[day, sym]
+                    peaks[sym] = max(peaks.get(sym, price), price)
+                    if price <= peaks[sym] * (1 - p.stop_pct):
+                        amount = holdings.pop(sym) * (1 - p.cost_bps / 10_000)
+                        holdings["CASH"] = holdings.get("CASH", 0) + amount
+                        peaks.pop(sym)
+                value = sum(holdings.values())
         if day in first_days:
             hist = closes[closes.index < day]  # solo il passato: niente "sbirciate" al futuro
             if len(hist) >= p.lookback_days:
                 w = target_weights(hist, p)
                 new = {s: value * x for s, x in w.items()}
-                turnover = sum(abs(new.get(s, 0) - holdings.get(s, 0)) for s in set(new) | set(holdings))
+                turnover = sum(abs(new.get(s, 0) - holdings.get(s, 0))
+                               for s in (set(new) | set(holdings)) - {"CASH"})
                 value -= turnover * p.cost_bps / 10_000
                 holdings = {s: value * x for s, x in w.items()}
+                peaks = {s: peaks.get(s, closes.at[day, s]) for s in holdings if s != p.defensive}
                 started = True
         if started:
             curve.append((day, value))

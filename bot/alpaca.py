@@ -35,8 +35,32 @@ class Alpaca:
         data = self._get(f"{self.c.base_url}/v2/positions")
         return {p["symbol"]: float(p["market_value"]) for p in data}
 
+    def positions_detail(self) -> dict:
+        data = self._get(f"{self.c.base_url}/v2/positions")
+        return {p["symbol"]: {"qty": float(p["qty"]), "price": float(p["current_price"]),
+                              "value": float(p["market_value"])} for p in data}
+
     def open_orders(self):
         return self._get(f"{self.c.base_url}/v2/orders", status="open")
+
+    def closed_orders(self, after: str):
+        return self._get(f"{self.c.base_url}/v2/orders", status="closed", after=after, limit=500)
+
+    def cancel_order(self, order_id: str):
+        r = self.s.delete(f"{self.c.base_url}/v2/orders/{order_id}", timeout=30)
+        if r.status_code not in (200, 204, 404, 422):
+            r.raise_for_status()
+
+    def submit_stop(self, symbol: str, qty: float, stop: float, client_id: str):
+        """Ordine di vendita che scatta da solo sul server di Alpaca se il prezzo scende a `stop`.
+        Con le azioni frazionarie Alpaca accetta solo ordini validi per la giornata: per questo
+        il bot lo rinnova a ogni esecuzione."""
+        body = {"symbol": symbol, "side": "sell", "type": "stop", "time_in_force": "day",
+                "qty": f"{qty:.9f}".rstrip("0").rstrip("."), "stop_price": f"{stop:.2f}",
+                "client_order_id": client_id}
+        r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
+        r.raise_for_status()
+        return r.json()
 
     def submit(self, symbol: str, side: str, notional: float):
         body = {"symbol": symbol, "side": side, "type": "market", "time_in_force": "day",

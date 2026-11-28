@@ -32,6 +32,8 @@ VARIANTS = {
     "momentum 3 mesi": {"momentum_days": 63},
     "momentum 12 mesi": {"momentum_days": 252},
     "media 100 giorni": {"sma_days": 100},
+    "senza stop": {"stop_pct": None},
+    "stop al -5%": {"stop_pct": 0.05},
 }
 
 

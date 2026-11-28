@@ -19,6 +19,9 @@ class StrategyParams:
     momentum_days: int = 126    # circa 6 mesi di borsa
     cost_bps: float = 10.0      # costo stimato per operazione (spread + slittamento), in punti base
     min_trade_usd: float = 5.0  # sotto questa cifra non vale la pena fare l'ordine
+    # Stop di protezione: vende un ETF se scende di questa percentuale dal suo massimo
+    # da quando lo teniamo. None = nessuno stop. Dopo uno stop si resta fuori fino al mese dopo.
+    stop_pct: float | None = 0.10
 
     @property
     def all_symbols(self) -> tuple:

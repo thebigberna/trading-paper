@@ -64,3 +64,16 @@ def plan_orders(weights: dict, positions: dict, equity: float, p: StrategyParams
     order_rank = {"sell_all": 0, "sell": 1, "buy": 2}
     orders.sort(key=lambda o: (order_rank[o[1]], o[0]))
     return orders
+
+
+def stop_price(peak: float, p: StrategyParams) -> float | None:
+    """Prezzo sotto il quale scatta la vendita di protezione."""
+    if not p.stop_pct:
+        return None
+    return round(peak * (1 - p.stop_pct), 2)
+
+
+def update_peaks(peaks: dict, prices: dict, p: StrategyParams) -> dict:
+    """Massimo raggiunto da ogni ETF tenuto (escluso il difensivo) da quando lo teniamo."""
+    return {sym: max(peaks.get(sym, price), price)
+            for sym, price in prices.items() if sym != p.defensive}

@@ -55,5 +55,25 @@ class StrategyTest(unittest.TestCase):
         self.assertIn("Strategia", report(df, P))
 
 
+
+class StopTest(unittest.TestCase):
+    def test_stop_price_and_peaks(self):
+        from bot.strategy import stop_price, update_peaks
+        self.assertEqual(stop_price(100.0, P), 90.0)
+        peaks = update_peaks({"SPY": 110.0}, {"SPY": 105.0, "QQQ": 50.0, "BIL": 91.0}, P)
+        self.assertEqual(peaks, {"SPY": 110.0, "QQQ": 50.0})  # il difensivo non ha stop
+
+    def test_backtest_stop_limits_crash(self):
+        from dataclasses import replace
+        idx = pd.bdate_range("2020-01-01", periods=400)
+        up = np.linspace(100, 200, 300)
+        crash = np.linspace(200, 100, 100)  # -50% nel mese finale
+        df = pd.DataFrame({s: np.r_[up, crash] for s in P.universe}, index=idx)
+        df[P.defensive] = 100.0
+        with_stop = simulate(df, P)
+        no_stop = simulate(df, replace(P, stop_pct=None))
+        self.assertGreater(with_stop.iloc[-1], no_stop.iloc[-1])
+
+
 if __name__ == "__main__":
     unittest.main()
