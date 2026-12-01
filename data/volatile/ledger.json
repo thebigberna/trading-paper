@@ -2,15 +2,17 @@
   "account_id": "82b86c81-e251-475d-8987-43baf2ead3c6",
   "allocation": 5000,
   "bot": "volatile",
-  "cash": 2548.2901511529926,
+  "cash": 2548.7299205212676,
   "created": "2026-11-28T20:46:03+00:00",
   "holdings": {
-    "SOL/USD": 33.452262818
+    "SOL/USD": 33.392103435
   },
   "pending_flow": 0.0,
-  "pending_note": "",
+  "pending_note": "RIPARTENZA: posizioni sparite dal conto (SOL/USD), forse un reset del paper;",
   "seen": [
-    "c4300d4a-d657-40ca-8783-9589daac46a2"
+    "c4300d4a-d657-40ca-8783-9589daac46a2",
+    "cadc76ca-8f61-4173-9ab8-1ef85b272fae",
+    "d1b9b2ec-ab58-45ab-97e5-89e584da90c7"
   ],
-  "segment": 1
+  "segment": 2
 }
