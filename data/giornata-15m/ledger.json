@@ -2,15 +2,18 @@
   "account_id": "82b86c81-e251-475d-8987-43baf2ead3c6",
   "allocation": 10000,
   "bot": "giornata-15m",
-  "cash": 10032.050004,
+  "cash": 5361.590007000001,
   "created": "2026-11-30T15:40:36+00:00",
-  "holdings": {},
+  "holdings": {
+    "QQQ": 7.0
+  },
   "pending_flow": 10000.0,
   "pending_note": "quota +10,000 $;",
   "seen": [
     "785d5f4d-9cc7-4891-9a9e-b4de5960257b",
     "a8e4b9b3-6968-43d4-9611-0ff7f1f6f2d9",
-    "df4111a6-ba0f-4a42-bed7-ba0b46bbabc3"
+    "df4111a6-ba0f-4a42-bed7-ba0b46bbabc3",
+    "96fdafd5-6bce-46c7-acb4-a2c5e24dad57"
   ],
   "segment": 1
 }
