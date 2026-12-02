@@ -1,3 +1,4 @@
 date,value,flow,segment,positions,note,spy
 2026-11-30,39995.66,40000.00,1,"{""BIL"": 39795.65}","quota +40,000 $; ribilanciato: 1 ordini",732.15
 2026-12-01,39871.92,0.00,1,"{""BIL"": 39870.91}",ribilanciato: 1 ordini,738.875
+2026-12-02,39874.11,0.00,1,"{""BIL"": 39873.1}",già ribilanciato questo mese,739.0
