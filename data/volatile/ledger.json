@@ -2,9 +2,11 @@
   "account_id": "82b86c81-e251-475d-8987-43baf2ead3c6",
   "allocation": 5000,
   "bot": "volatile",
-  "cash": 4951.737203712415,
+  "cash": 2524.125775127228,
   "created": "2026-11-28T20:46:03+00:00",
-  "holdings": {},
+  "holdings": {
+    "SOL/USD": 33.556231052
+  },
   "pending_flow": 0.0,
   "pending_note": "",
   "seen": [
@@ -15,7 +17,8 @@
     "8cda6761-5311-43c6-b3c7-de14313879db",
     "f92f2e3c-f7bf-4164-a734-92d3b889bdb1",
     "d0603c6d-d8f7-4052-bfd0-1dd2379fc9d4",
-    "4126ff31-9b4a-4f92-8c90-5b027686ac3c"
+    "4126ff31-9b4a-4f92-8c90-5b027686ac3c",
+    "85aca4f1-80c3-4bb8-a326-53f837c85715"
   ],
   "segment": 2
 }
