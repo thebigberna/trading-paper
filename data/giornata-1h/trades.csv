@@ -1,0 +1,3 @@
+time,symbol,side,qty,price,usd,kind,order_id
+2026-12-03T16:02:34,SPY,buy,6.000000,737.8700,4427.22,1h,98a23971-1587-4c15-a59a-82e977c07fbf
+2026-12-03T16:02:41,QQQ,buy,7.000000,672.6443,4708.51,1h,c9358dce-60d8-4a90-b08c-61eafeab6eee
