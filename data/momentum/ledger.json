@@ -2,15 +2,17 @@
   "account_id": "82b86c81-e251-475d-8987-43baf2ead3c6",
   "allocation": 20000,
   "bot": "momentum",
-  "cash": 154.64002600000094,
+  "cash": 171.8400440000005,
   "created": "2026-11-30T15:56:36+00:00",
   "holdings": {
-    "VEU": 253.0
+    "AGG": 209.0
   },
   "pending_flow": 0.0,
   "pending_note": "",
   "seen": [
-    "3d10f0f0-b42e-46b5-a18f-a2a298103ce9"
+    "3d10f0f0-b42e-46b5-a18f-a2a298103ce9",
+    "39262b0f-8588-4b07-b956-f9c623696ac8",
+    "870a2321-28c1-4143-9f4c-4be8690080c5"
   ],
   "segment": 1
 }
