@@ -2,13 +2,13 @@
   "account_id": "82b86c81-e251-475d-8987-43baf2ead3c6",
   "allocation": 5000,
   "bot": "volatile",
-  "cash": 2519.319259769252,
+  "cash": 2547.64724214432,
   "created": "2026-11-28T20:46:03+00:00",
   "holdings": {
-    "ETH/USD": 1.622389457
+    "ETH/USD": 1.633769092
   },
   "pending_flow": 0.0,
-  "pending_note": "",
+  "pending_note": "RIPARTENZA: posizioni sparite dal conto (ETH/USD), forse un reset del paper;",
   "seen": [
     "c4300d4a-d657-40ca-8783-9589daac46a2",
     "cadc76ca-8f61-4173-9ab8-1ef85b272fae",
@@ -21,7 +21,9 @@
     "85aca4f1-80c3-4bb8-a326-53f837c85715",
     "65d01ba6-5fa2-4e8f-a0fa-33c6141e5080",
     "568e40e4-8331-45dc-949b-627c481a93f2",
-    "eefa3fcd-a90e-4813-a1d2-1294c745c07e"
+    "eefa3fcd-a90e-4813-a1d2-1294c745c07e",
+    "78e4f986-12b5-49cd-b42e-be401ad6b351",
+    "ba2d1688-59af-4521-ad2e-1aa8e9e329bf"
   ],
-  "segment": 2
+  "segment": 3
 }
