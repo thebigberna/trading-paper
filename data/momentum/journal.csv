@@ -13,3 +13,4 @@ date,value,flow,segment,positions,note
 2026-12-15,20000.97,0.00,1,"{""SPY"": 19489.4}",tiene SPY
 2026-12-16,19837.83,0.00,1,"{""AGG"": 19651.32}",cambia SPY → AGG
 2026-12-17,19757.25,0.00,1,"{""AGG"": 19570.74}",tiene AGG
+2026-12-21,19997.31,0.00,2,"{""SPY"": 19740.78}","RIPARTENZA: posizioni sparite dal conto (AGG), forse un reset del paper; cambia liquidità → SPY"
