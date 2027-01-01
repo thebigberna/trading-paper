@@ -2,11 +2,9 @@
   "account_id": "82b86c81-e251-475d-8987-43baf2ead3c6",
   "allocation": 5000,
   "bot": "volatile",
-  "cash": 2488.523937137926,
+  "cash": 4828.573532912345,
   "created": "2026-11-28T20:46:03+00:00",
-  "holdings": {
-    "ETH/USD": 1.493304265
-  },
+  "holdings": {},
   "pending_flow": 0.0,
   "pending_note": "",
   "seen": [
@@ -147,7 +145,10 @@
     "c77acb9f-f08a-4483-bc68-923f66a7f155",
     "11182113-9977-48ae-8ba7-483faf2c05c0",
     "3abce766-74ce-47d9-85d7-adbc9ac760c9",
-    "799a6b6f-f58e-4504-83c6-87c924ee91ba"
+    "799a6b6f-f58e-4504-83c6-87c924ee91ba",
+    "87e756e5-6df8-4800-811f-cff224cf7127",
+    "f279c294-fa08-4335-ad50-9cf37dbda64b",
+    "3792cc21-4265-423c-8e90-ac3ef939a367"
   ],
   "segment": 4
 }
