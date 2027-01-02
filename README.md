@@ -25,6 +25,9 @@ solo gli ordini eseguiti con la sua etichetta, compresi gli stop scattati quando
 - Due bot possono tenere lo stesso titolo (es. SPY): ognuno vende solo la sua parte.
 - Un bot non vende mai più di quanto è suo e di quanto c'è davvero sul conto, e non compra oltre la sua liquidità.
 - Nessun bot usa "chiudi tutto" o "cancella tutti gli ordini": toccherebbe anche gli altri.
+- Alpaca rifiuta un acquisto se sul conto c'è uno stop di vendita aperto sullo stesso titolo, anche di un altro bot.
+  Per comprare, un bot sospende quello stop per qualche secondo e poi lo rimette uguale (`bot/orders.py`).
+- La commissione crypto (0,25%) è trattenuta su ciò che si riceve e viene tolta dal sottoconto a ogni operazione.
 
 **Ricaricare un bot:** aumenta la sua cifra in `ALLOCATIONS`. La differenza è registrata come versamento,
 non come guadagno, quindi i rendimenti restano corretti. Se il conto paper non ha abbastanza liquidità,
@@ -51,10 +54,13 @@ Nessuno stop, come nell'originale.
 **Giornata (15 minuti e 1 ora).** Dalle 9:30 alle 10:00 di New York (15:30-16:00 in Italia) segna massimo e minimo
 di SPY e QQQ. Dalle 10:00 alle 15:00, se il prezzo supera il massimo, compra e mette subito uno stop sul minimo.
 Un acquisto per ETF al giorno. Dalle 15:30 vende tutto il suo: di notte non tiene niente.
+Nelle mezze giornate (chiusura alle 13:00) vende dalle 12:30. Siccome GitHub può saltare dei giri, un giro che parte
+nell'ultima ora e mezza con posizioni aperte e nessun acquisto ancora possibile resta acceso e chiude lui.
+Se saltano tutti i giri del pomeriggio la posizione resta fino al mattino dopo, ma con lo stop attivo.
 Il conto è sopra i 25.000 $, quindi la regola americana sui "pattern day trader" non blocca gli ordini.
 
 **Volatile.** Ogni 4 ore tiene le 2 crypto più forti dell'ultima settimana tra BTC, ETH e SOL, se sono sopra la
-media dei 20 giorni. Stop-limit al -12% dal massimo; dopo uno stop quella crypto resta fuori 3 giorni.
+media dei 20 giorni. Stop-limit al -12% dal massimo (se il prezzo lo salta, vende a mercato al giro dopo); dopo uno stop quella crypto resta fuori 3 giorni.
 Nel backtest la stessa regola è provata anche su ETF a leva tripla (TQQQ, SOXL), mai sul conto.
 
 ## Come attivarlo
@@ -90,6 +96,7 @@ solo se un difetto si ripete e la correzione regge anche sul backtest lungo.
 |---|---|
 | `bot/config.py` | parametri del bot mensile e quote dei bot |
 | `bot/ledger.py` | i sottoconti dei bot sul conto condiviso |
+| `bot/orders.py` | acquisti sul conto condiviso, con gli stop degli altri sospesi e rimessi |
 | `bot/strategy.py`, `bot/run.py` | bot mensile |
 | `bot/momentum.py` | bot Momentum (esempio Lumibot) |
 | `bot/intraday.py` | bot di giornata e suo backtest |

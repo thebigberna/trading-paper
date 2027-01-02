@@ -3,11 +3,15 @@
 Tutti i bot condividono UN conto paper. Per questo qui non esistono funzioni
 "chiudi tutto" o "cancella tutti gli ordini": ogni bot tocca solo i propri ordini,
 riconoscibili dall'etichetta (client_order_id) che inizia con il nome del bot.
+Unica eccezione: gli stop degli altri vengono sospesi per pochi secondi durante un acquisto
+e poi rimessi uguali (vedi orders.py).
 """
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from .config import DATA_URL, Credentials
 
@@ -27,6 +31,11 @@ class Alpaca:
     def __init__(self, creds: Credentials):
         self.c = creds
         self.s = requests.Session()
+        # Un intoppo di rete non deve lasciare le posizioni senza stop a metà giro.
+        # Solo letture e cancellazioni: ripetere un ordine potrebbe inviarlo due volte.
+        self.s.mount("https://", HTTPAdapter(max_retries=Retry(
+            total=3, backoff_factor=1, status_forcelist=(429, 502, 503, 504),
+            allowed_methods=("GET", "DELETE"), raise_on_status=False)))
         self.s.headers.update({
             "APCA-API-KEY-ID": creds.key,
             "APCA-API-SECRET-KEY": creds.secret,
@@ -58,10 +67,17 @@ class Alpaca:
     # ---------- ordini ----------
 
     def orders(self, status: str, after: str | None = None):
+        """Ordini in ordine di invio. `after` filtra sulla data di INVIO, non di esecuzione."""
         params = {"status": status, "nested": "true", "limit": 500, "direction": "asc"}
         if after:
             params["after"] = after
-        return self._get(f"{self.c.base_url}/v2/orders", **params)
+        out = []
+        while True:
+            page = self._get(f"{self.c.base_url}/v2/orders", **params)
+            out += page
+            if len(page) < 500:
+                return out
+            params["after"] = page[-1]["submitted_at"]
 
     def get_order(self, order_id: str):
         return self._get(f"{self.c.base_url}/v2/orders/{order_id}")
@@ -85,7 +101,8 @@ class Alpaca:
         if limit_price is not None:
             body["limit_price"] = f"{limit_price:.2f}"
         r = self.s.post(f"{self.c.base_url}/v2/orders", json=body, timeout=30)
-        r.raise_for_status()
+        if not r.ok:  # il motivo del rifiuto è nel testo della risposta: senza, nei log resta solo "403"
+            raise requests.HTTPError(f"{r.status_code} {r.text[:300]}", response=r)
         return r.json()
 
     # ---------- prezzi ----------

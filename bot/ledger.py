@@ -25,8 +25,38 @@ from .alpaca import norm_symbol
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 
+# Commissione crypto di Alpaca (fascia più bassa), trattenuta su ciò che si riceve:
+# comprando arriva un po' meno crypto, vendendo arrivano un po' meno dollari.
+CRYPTO_FEE = 0.0025
+# Quanto indietro rileggere gli ordini: Alpaca filtra sulla data di invio, quindi uno stop inviato
+# il venerdì e scattato deve essere ancora visibile dopo un weekend lungo o qualche giro saltato.
+LOOKBACK_DAYS = 10
+# Differenze più piccole di così tra sottoconto e conto vero sono arrotondamenti: ci si allinea.
+TOLERANCE = 0.01
+
+CLOSED = ("filled", "canceled", "expired", "rejected")
+
 TRADE_HEADER = ["time", "symbol", "side", "qty", "price", "usd", "kind", "order_id"]
 JOURNAL_HEADER = ["date", "value", "flow", "segment", "positions", "note"]
+
+
+def order_kind(order: dict, bot: str) -> str:
+    """'giornata-15m-stop-SPY-123' -> 'stop' (il nome del bot può contenere trattini)."""
+    cid = order.get("client_order_id") or ""
+    return cid[len(bot) + 1:].split("-")[0] if cid.startswith(bot + "-") else ""
+
+
+def cancel_and_wait(api, orders: list, tries: int = 15, pause: float = 1):
+    """Cancella e aspetta la conferma: finché non arriva, Alpaca tiene bloccate le quote dell'ordine."""
+    for o in orders:
+        api.cancel_order(o["id"])
+    pending = {o["id"] for o in orders}
+    for i in range(tries):
+        pending = {oid for oid in pending if api.get_order(oid)["status"] not in CLOSED}
+        if not pending:
+            return
+        time.sleep(pause)
+    print(f"  {len(pending)} ordini non ancora cancellati")
 
 
 def append_csv(path: Path, header: list, row: list):
@@ -51,6 +81,7 @@ class Ledger:
     seen: list = field(default_factory=list)      # ordini già contati (ultimi 2000)
     pending_flow: float = 0.0        # versamenti da segnare nel prossimo registro
     pending_note: str = ""
+    new_trades: list = field(default_factory=list)  # righe di trades.csv, scritte solo da save()
 
     # ---------- file ----------
 
@@ -69,7 +100,11 @@ class Ledger:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.seen = self.seen[-2000:]
         self.holdings = {s: q for s, q in self.holdings.items() if q > 1e-9}
-        (self.folder / "ledger.json").write_text(json.dumps(self.__dict__, indent=2, sort_keys=True) + "\n")
+        for row in self.new_trades:
+            append_csv(self.folder / "trades.csv", TRADE_HEADER, row)
+        self.new_trades = []
+        data = {k: v for k, v in self.__dict__.items() if k != "new_trades"}
+        (self.folder / "ledger.json").write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
     # ---------- capitale ----------
 
@@ -89,6 +124,7 @@ class Ledger:
         self.segment += 1
         self.holdings = {}
         self.cash = self.allocation
+        self.created = now_iso()  # gli ordini di prima appartengono al segmento chiuso
         self.pending_note = (self.pending_note + f" RIPARTENZA: {reason};").strip()
 
     # ---------- ordini ----------
@@ -100,10 +136,10 @@ class Ledger:
         return (order.get("client_order_id") or "").startswith(self.bot + "-")
 
     def apply_fills(self, api) -> list:
-        """Legge gli ordini chiusi del bot (anche gli stop scattati) e aggiorna il sottoconto."""
-        # Rileggo sempre gli ultimi 3 giorni (uno stop inviato ieri può scattare oggi);
-        # gli ordini già contati sono in `seen` e non vengono contati due volte.
-        since = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat(timespec="seconds")
+        """Legge gli ordini chiusi del bot (anche gli stop scattati) e aggiorna il sottoconto.
+        Non scrive file: se il bot si ferma prima di save(), il giro dopo rilegge tutto da capo."""
+        # Gli ordini già contati sono in `seen` e non vengono contati due volte.
+        since = (datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)).isoformat(timespec="seconds")
         if self.created and self.created > since:
             since = self.created
         orders = api.orders("closed", after=since)
@@ -121,16 +157,16 @@ class Ledger:
                 continue
             price = float(o["filled_avg_price"])
             sym = norm_symbol(o["symbol"])
+            fee = CRYPTO_FEE if "/" in sym else 0.0
             if o["side"] == "buy":
-                self.holdings[sym] = self.holdings.get(sym, 0.0) + qty
+                self.holdings[sym] = self.holdings.get(sym, 0.0) + qty * (1 - fee)
                 self.cash -= qty * price
             else:
                 self.holdings[sym] = self.holdings.get(sym, 0.0) - qty
-                self.cash += qty * price
-            kind = (o.get("client_order_id") or "").split("-")[1] if "-" in (o.get("client_order_id") or "") else ""
+                self.cash += qty * price * (1 - fee)
             when = o.get("filled_at") or o.get("updated_at") or ""
-            append_csv(self.folder / "trades.csv", TRADE_HEADER,
-                       [when[:19], sym, o["side"], f"{qty:.6f}", f"{price:.4f}", f"{qty * price:.2f}", kind, o["id"]])
+            self.new_trades.append([when[:19], sym, o["side"], f"{qty:.6f}", f"{price:.4f}", f"{qty * price:.2f}",
+                                    order_kind(o, self.bot), o["id"]])
             self.seen.append(o["id"])
             applied.append(o)
         return applied
@@ -142,7 +178,7 @@ class Ledger:
             if not pending:
                 break
             for oid in list(pending):
-                if api.get_order(oid)["status"] in ("filled", "canceled", "expired", "rejected"):
+                if api.get_order(oid)["status"] in CLOSED:
                     pending.discard(oid)
             if pending:
                 time.sleep(pause)
@@ -152,9 +188,10 @@ class Ledger:
         return [o for o in api.orders("open") if self.owns(o)]
 
     def cancel_own(self, api, kind: str | None = None):
-        for o in self.open_orders(api):
-            if kind is None or o["client_order_id"].split("-")[1] == kind:
-                api.cancel_order(o["id"])
+        cancel_and_wait(api, [o for o in self.open_orders(api) if kind is None or order_kind(o, self.bot) == kind])
+
+    def held(self) -> list:
+        return [s for s, q in self.holdings.items() if q > 1e-9]
 
     # ---------- controlli ----------
 
@@ -166,7 +203,15 @@ class Ledger:
             return True
         self.account_id = account.get("id", self.account_id)
         real = api.positions_detail()
-        missing = [s for s, q in self.holdings.items() if q > 1e-6 and real.get(s, {}).get("qty", 0) < q * 0.999]
+        missing = []
+        for s, q in self.holdings.items():
+            have = real.get(s, {}).get("qty", 0)
+            if q <= 1e-6 or have >= q:
+                continue
+            if have < q * (1 - TOLERANCE):
+                missing.append(s)
+            else:
+                self.holdings[s] = have  # arrotondamenti e commissioni: non è un azzeramento
         if missing:
             self.restart("posizioni sparite dal conto (" + ", ".join(missing) + "), forse un reset del paper")
             return True

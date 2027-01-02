@@ -6,7 +6,7 @@ Regola, ogni giorno di borsa (orari di New York):
    e aggancia subito uno stop sul minimo del range. Lo stop vive sul server di Alpaca,
    quindi scatta anche tra un controllo e l'altro.
 3. Al massimo un acquisto per ETF al giorno, e solo con la quota del bot (niente leva).
-4. Dalle 15:30 chiude tutto: di notte non tiene niente.
+4. Dalle 15:30 chiude tutto (mezz'ora prima della chiusura nelle mezze giornate): di notte non tiene niente.
 
 Due versioni identiche che cambiano solo la frequenza dei controlli: ogni 15 minuti e ogni ora.
 Così vediamo se controllare più spesso serve davvero.
@@ -18,6 +18,7 @@ Uso:
 import argparse
 import json
 import math
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
@@ -178,10 +179,24 @@ def intraday_table(bars: pd.DataFrame) -> str:
 
 # ---------- esecuzione sul conto paper (sottoconto del bot) ----------
 
+WAIT_MINUTES = 90  # un giro così vicino alla chiusura resta acceso finché non ha venduto tutto
+
+
+def session_times(now: datetime, next_close: str, p: IntradayParams) -> tuple:
+    """(ultimo acquisto, chiusura) di oggi. Nelle mezze giornate la borsa chiude alle 13:00:
+    si anticipano tutti e due, tenendo la stessa distanza dalla chiusura."""
+    end = datetime.fromisoformat(next_close.replace("Z", "+00:00")).astimezone(NY)
+    def before(limit: dtime, hours: float) -> datetime:
+        return min(now.replace(hour=limit.hour, minute=limit.minute, second=0, microsecond=0),
+                   end - timedelta(hours=hours))
+    return before(p.last_entry, 1), before(p.closeout, 0.5)
+
+
 def run(profile: str, dry_run: bool):
     from .alpaca import Alpaca
     from .config import ALLOCATIONS, load_credentials
-    from .ledger import Ledger
+    from .ledger import Ledger, order_kind
+    from .orders import buy
 
     p = PROFILES[profile]
     bot = f"giornata-{profile}"
@@ -193,6 +208,7 @@ def run(profile: str, dry_run: bool):
         return
     now = datetime.fromisoformat(clock["timestamp"].replace("Z", "+00:00")).astimezone(NY)
     today = now.date().isoformat()
+    last_entry, closeout = session_times(now, clock["next_close"], p)
 
     L = Ledger.load(bot)
     state_file = L.folder / "state.json"
@@ -202,37 +218,66 @@ def run(profile: str, dry_run: bool):
     L.check_consistency(api, api.account())
 
     def sell_everything(reason: str):
-        L.cancel_own(api)  # tolgo i miei stop, altrimenti bloccano la vendita
-        real = api.positions_detail()
-        sent = []
-        for sym in list(L.holdings):
-            qty = L.sellable(sym, real.get(sym, {}).get("qty", 0))
-            if qty > 0:
-                try:
-                    sent.append(api.submit(sym, "sell", L.client_id(reason, sym), qty=qty)["id"])
-                except Exception as e:
-                    print(f"  vendita rifiutata {sym}: {e}")
-        L.wait_and_apply(api, sent)
+        for _ in range(3):  # una vendita rifiutata si riprova: di notte non deve restare niente
+            L.cancel_own(api)  # tolgo i miei stop, altrimenti bloccano la vendita
+            L.apply_fills(api)
+            real = api.positions_detail()
+            sent = []
+            for sym in L.held():
+                qty = L.sellable(sym, real.get(sym, {}).get("qty", 0))
+                if qty > 0:
+                    try:
+                        sent.append(api.submit(sym, "sell", L.client_id(reason, sym), qty=qty)["id"])
+                    except Exception as e:
+                        print(f"  vendita rifiutata {sym}: {e}")
+            L.wait_and_apply(api, sent)
+            if not L.held():
+                return
+            time.sleep(5)
+        print("  ATTENZIONE: posizioni ancora aperte:", ", ".join(L.held()))
+
+    def protect():
+        """Ogni posizione deve avere il suo stop sul minimo del range: se manca, lo metto."""
+        covered = {o["symbol"] for o in L.open_orders(api) if order_kind(o, bot) == "stop"}
+        for sym in L.held():
+            low = state.get("stops", {}).get(sym)
+            if sym in covered or not low:
+                continue
+            qty = L.sellable(sym, api.positions_detail().get(sym, {}).get("qty", 0))
+            if qty <= 0:
+                continue
+            try:
+                if api.latest_prices([sym]).get(sym, low + 1) <= low:
+                    L.wait_and_apply(api, [api.submit(sym, "sell", L.client_id("stop", sym), qty=qty)["id"]])
+                else:  # gtc: se la chiusura serale salta, la posizione resta protetta
+                    api.submit(sym, "sell", L.client_id("stop", sym), qty=qty, type="stop", tif="gtc", stop_price=low)
+            except Exception as e:
+                print(f"  stop rifiutato {sym}: {e}")
+
+    def close_day():
+        sell_everything("close")
+        prices = api.latest_prices(list(p.symbols))
+        L.write_journal(today, prices, note=f"operazioni oggi: {', '.join(state['entered']) or 'nessuna'}")
+        state["journal_done"] = True
 
     if state.get("date") != today:
-        if L.holdings and not dry_run:
-            sell_everything("late")  # non dovrebbe succedere: posizioni rimaste dalla sera prima
+        if not dry_run and (L.held() or L.open_orders(api)):
+            sell_everything("late")  # non dovrebbe succedere: posizioni o stop rimasti dalla sera prima
         state = {"date": today, "entered": []}
 
-    if now.time() >= p.closeout:
-        if not dry_run and (L.holdings or not state.get("journal_done")):
-            sell_everything("close")
-            prices = api.latest_prices(list(p.symbols))
-            L.write_journal(today, prices, note=f"operazioni oggi: {', '.join(state['entered']) or 'nessuna'}")
-            state["journal_done"] = True
+    if now >= closeout:
+        if not dry_run and (L.held() or not state.get("journal_done")):
+            close_day()
         print(f"{now:%H:%M} New York: chiusura di giornata.")
-    elif p.range_end <= now.time() < p.last_entry:
+    elif p.range_end <= now.time() and now < last_entry:
         start = now.replace(hour=9, minute=30, second=0, microsecond=0).astimezone(timezone.utc)
         bars = api.bars(p.symbols, "5Min", start, end=datetime.now(timezone.utc), feed="iex")
         bars["time"] = bars["time"].dt.tz_convert(NY)
         budget_per_symbol = L.allocation / len(p.symbols)
+        if not dry_run:
+            protect()
         for sym in p.symbols:
-            if sym in state["entered"] or L.holdings.get(sym):
+            if sym in state["entered"] or sym in L.held():
                 continue
             g = bars[bars.symbol == sym].reset_index(drop=True)
             rng = opening_range(g, p)
@@ -247,21 +292,26 @@ def run(profile: str, dry_run: bool):
             if dry_run:
                 print(f"  [prova] comprerei {qty} {sym} con stop a {low:.2f}")
                 continue
-            try:
-                o = api.submit(sym, "buy", L.client_id("buy", sym), qty=qty)
-            except Exception as e:
-                print(f"  acquisto rifiutato {sym}: {e}")
+            state.setdefault("stops", {})[sym] = low
+            if buy(api, L, sym, qty=qty) is None:
                 continue
             state["entered"].append(sym)
-            L.wait_and_apply(api, [o["id"]])
-            got = L.holdings.get(sym, 0)
-            if got > 0:  # stop sul minimo del range, sul server di Alpaca
-                try:
-                    api.submit(sym, "sell", L.client_id("stop", sym), qty=got, type="stop", stop_price=low)
-                except Exception as e:
-                    print(f"  stop rifiutato {sym}: {e}")
+            protect()
     else:
         print(f"{now:%H:%M} New York: fuori dalla finestra di acquisto.")
+        if not dry_run:
+            protect()
+
+    # I giri di GitHub arrivano in ritardo o saltano: se ho posizioni, non conto sul prossimo per chiudere.
+    # Aspetto solo quando non ci sono più acquisti possibili, così non tolgo controlli alla strategia.
+    done = now >= last_entry or set(state["entered"]) >= set(p.symbols)
+    wait = (closeout - now).total_seconds()
+    if not dry_run and L.held() and done and 0 < wait <= WAIT_MINUTES * 60:
+        print(f"Aspetto le {closeout:%H:%M} di New York per chiudere le posizioni.")
+        time.sleep(wait + 5)
+        L.apply_fills(api)
+        close_day()
+
     if not dry_run:
         L.save()
         state_file.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")

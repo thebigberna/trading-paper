@@ -24,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}  # i dati più recenti, anche se questo giro era in coda dietro un altro
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

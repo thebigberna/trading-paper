@@ -72,10 +72,25 @@ def simulate(closes: pd.DataFrame, p: MomentumParams = PARAMS) -> pd.Series:
     return pd.Series(curve, name="momentum")
 
 
+def switch(api, L, held: str, best: str, price: float, buy) -> bool:
+    """Vende quello che ha e compra il nuovo. False se un ordine viene rifiutato."""
+    if held:
+        qty = L.sellable(held, api.positions_detail().get(held, {}).get("qty", 0))
+        try:
+            if qty > 0:
+                L.wait_and_apply(api, [api.submit(held, "sell", L.client_id("sell", held), qty=qty)["id"]])
+        except Exception as e:
+            print(f"  vendita rifiutata {held}: {e}")
+            return False
+    qty = math.floor(L.cash * 0.995 / price)
+    return qty < 1 or buy(api, L, best, qty=qty) is not None
+
+
 def run(dry_run: bool):
     from .alpaca import Alpaca
     from .config import ALLOCATIONS, load_credentials
     from .ledger import Ledger
+    from .orders import buy
 
     p = PARAMS
     api = Alpaca(load_credentials())
@@ -97,7 +112,7 @@ def run(dry_run: bool):
         return
 
     prices = api.latest_prices(list(p.symbols))
-    held = next((s for s in L.holdings if s in p.symbols), "")
+    held = next((s for s in L.held() if s in p.symbols), "")
     counter = state.get("counter", 0)
     action = f"tiene {held or 'liquidità'}"
     if counter in (0, p.period):
@@ -107,17 +122,9 @@ def run(dry_run: bool):
         best = best_asset(closes, prices, held, p)
         if best != held:
             action = f"cambia {held or 'liquidità'} → {best}"
-            if not dry_run:
-                real = api.positions_detail()
-                if held:
-                    qty = L.sellable(held, real.get(held, {}).get("qty", 0))
-                    if qty > 0:
-                        o = api.submit(held, "sell", L.client_id("sell", held), qty=qty)
-                        L.wait_and_apply(api, [o["id"]])
-                qty = math.floor(L.cash * 0.995 / prices[best])
-                if qty >= 1:
-                    o = api.submit(best, "buy", L.client_id("buy", best), qty=qty)
-                    L.wait_and_apply(api, [o["id"]])
+            if not dry_run and not switch(api, L, held, best, prices[best], buy):
+                action += " (ordine rifiutato, riprovo al prossimo giorno di borsa)"
+                counter = -1  # così domani ricalcola invece di aspettare 2 giorni
     print(f"{today}: {action}")
     if not dry_run:
         state.update(counter=counter + 1, last_day=today)
