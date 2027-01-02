@@ -160,7 +160,8 @@ BOT = "volatile"
 def run(dry_run: bool):
     from .alpaca import Alpaca
     from .config import ALLOCATIONS, load_credentials
-    from .ledger import Ledger
+    from .ledger import Ledger, order_kind
+    from .orders import buy
 
     p = PARAMS
     api = Alpaca(load_credentials())
@@ -172,17 +173,32 @@ def run(dry_run: bool):
     state_file = L.folder / "state.json"
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     L.sync_allocation(ALLOCATIONS[BOT])
+    if not dry_run:
+        L.cancel_own(api, "stop")  # li rimetto aggiornati alla fine
     for o in L.apply_fills(api):  # stop scattati dall'ultima volta: quella crypto resta fuori 3 giorni
-        if "-stop-" in o.get("client_order_id", ""):
+        if order_kind(o, BOT) == "stop":
             sym = o["symbol"] if "/" in o["symbol"] else o["symbol"][:-3] + "/USD"
             state.setdefault("cooldown", {})[sym] = (now + timedelta(days=p.cooldown_days)).isoformat()
             state.get("peaks", {}).pop(sym, None)
     if L.check_consistency(api, api.account()):
         state = {}
-    if not dry_run:
-        L.cancel_own(api, "stop")  # li rimetto aggiornati alla fine
 
     prices = api.latest_prices(list(p.symbols), crypto=True)
+    if not dry_run and p.stop_pct:
+        # Prezzo già sotto la soglia: lo stop-limit non è stato eseguito (salto di prezzo). Vendo a mercato.
+        for sym in L.held():
+            peak = state.get("peaks", {}).get(sym)
+            if not peak or sym not in prices or prices[sym] > peak * (1 - p.stop_pct):
+                continue
+            qty = L.sellable(sym, api.positions_detail().get(sym, {}).get("qty", 0))
+            try:
+                if qty > 0:
+                    L.wait_and_apply(api, [api.submit(sym, "sell", L.client_id("stop", sym), qty=qty, tif="gtc")["id"]])
+                    state["peaks"].pop(sym)
+                    state.setdefault("cooldown", {})[sym] = (now + timedelta(days=p.cooldown_days)).isoformat()
+            except Exception as e:
+                print(f"  vendita di protezione rifiutata {sym}: {e}")
+
     closes = api.daily_closes(p.symbols, now - timedelta(days=40), end=now, crypto=True)
     closes = closes[closes.index < pd.Timestamp(today)]
     cooldown = {s: u for s, u in state.get("cooldown", {}).items() if datetime.fromisoformat(u) > now}
@@ -208,23 +224,17 @@ def run(dry_run: bool):
             print(f"  vendita rifiutata {sym}: {e}")
     if sent:
         L.wait_and_apply(api, sent)
-    sent = []
     for sym, side, usd in [o for o in orders if o[1] == "buy"]:
         usd = min(usd, L.cash * 0.99)  # mai oltre la propria liquidità
         if dry_run or usd < p.min_trade_usd:
             print("  [prova]" if dry_run else "  liquidità insufficiente", sym, side, round(usd, 2))
             continue
-        try:
-            sent.append(api.submit(sym, "buy", L.client_id("buy", sym), notional=usd, tif="gtc")["id"])
-        except Exception as e:
-            print(f"  acquisto rifiutato {sym}: {e}")
-    if sent:
-        L.wait_and_apply(api, sent)
+        buy(api, L, sym, notional=usd, tif="gtc")
 
     if not dry_run and p.stop_pct:
         real = api.positions_detail()
         peaks = state.get("peaks", {})
-        state["peaks"] = {s: max(peaks.get(s, prices[s]), prices[s]) for s in L.holdings if s in prices}
+        state["peaks"] = {s: max(peaks.get(s, prices[s]), prices[s]) for s in L.held() if s in prices}
         for sym, peak in state["peaks"].items():
             stop, qty = peak * (1 - p.stop_pct), L.sellable(sym, real.get(sym, {}).get("qty", 0))
             if qty > 0 and prices[sym] > stop:

@@ -17,7 +17,8 @@ from datetime import datetime, timedelta, timezone
 
 from .alpaca import Alpaca
 from .config import ALLOCATIONS, PARAMS, load_credentials
-from .ledger import Ledger
+from .ledger import Ledger, order_kind
+from .orders import buy
 from .strategy import plan_orders, stop_price, target_weights, update_peaks
 
 BOT = "mensile"
@@ -40,7 +41,8 @@ def try_submit(api, L, **kw):
         return None
 
 
-def rebalance(api: Alpaca, L: Ledger, today: str, prices: dict, real: dict, dry_run: bool) -> str:
+def rebalance(api: Alpaca, L: Ledger, today: str, prices: dict, real: dict, dry_run: bool) -> tuple[str, bool]:
+    """Ritorna (descrizione, riuscito). Se un ordine viene rifiutato si riprova il giorno dopo."""
     closes = api.daily_closes(PARAMS.all_symbols, start=datetime.now(timezone.utc) - timedelta(days=420))
     closes = closes[closes.index < today]  # decido solo sulle chiusure passate (come nel backtest)
     weights = target_weights(closes, PARAMS)
@@ -50,34 +52,32 @@ def rebalance(api: Alpaca, L: Ledger, today: str, prices: dict, real: dict, dry_
     if not orders or dry_run:
         for o in orders:
             print("  [prova]", o)
-        return "nessun ordine necessario" if not orders else "prova senza ordini"
+        return ("nessun ordine necessario" if not orders else "prova senza ordini"), True
 
-    sent = []
+    sent, ok = [], True
     for sym, side, usd in [o for o in orders if o[1] != "buy"]:
         have = L.sellable(sym, real.get(sym, {}).get("qty", 0))
         qty = have if side == "sell_all" else min(have, usd / prices[sym])
         if qty > 0:
             o = try_submit(api, L, kind="sell", symbol=sym, side="sell", qty=qty)
             sent += [o["id"]] if o else []
+            ok = ok and o is not None
     L.wait_and_apply(api, sent)
 
     buys = [o for o in orders if o[1] == "buy"]
     total = sum(o[2] for o in buys)
     scale = min(1.0, max(L.cash, 0) * 0.995 / total) if total else 0  # mai oltre la propria liquidità
-    sent = []
     for sym, _, usd in buys:
         if usd * scale >= PARAMS.min_trade_usd:
-            o = try_submit(api, L, kind="buy", symbol=sym, side="buy", notional=usd * scale)
-            sent += [o["id"]] if o else []
-    L.wait_and_apply(api, sent)
-    return f"ribilanciato: {len(orders)} ordini"
+            ok = buy(api, L, sym, notional=usd * scale) is not None and ok
+    return f"ribilanciato: {len(orders)} ordini" + ("" if ok else " (alcuni rifiutati, riprovo domani)"), ok
 
 
 def place_stops(api: Alpaca, L: Ledger, state: dict, prices: dict, dry_run: bool) -> list:
     if not PARAMS.stop_pct:
         return []
     real = api.positions_detail()
-    held = {s: prices[s] for s in L.holdings if s in prices}
+    held = {s: prices[s] for s in L.held() if s in prices}
     state["peaks"] = update_peaks(state.get("peaks", {}), held, PARAMS)
     placed = []
     for sym, peak in sorted(state["peaks"].items()):
@@ -114,20 +114,22 @@ def main():
     L = Ledger.load(BOT)
     state = load_state(L)
     L.sync_allocation(ALLOCATIONS[BOT])
-    stops = [o["symbol"] for o in L.apply_fills(api) if "-stop-" in o.get("client_order_id", "")]
+    if not args.dry_run:
+        L.cancel_own(api, "stop")  # vanno tolti prima di ribilanciare, altrimenti bloccano le vendite
+    stops = [o["symbol"] for o in L.apply_fills(api) if order_kind(o, BOT) == "stop"]
     if L.check_consistency(api, api.account()):
         state = {}
     if stops:
         state["stopped"] = sorted(set(state.get("stopped", [])) | set(stops))
-    if not args.dry_run:
-        L.cancel_own(api, "stop")  # vanno tolti prima di ribilanciare, altrimenti bloccano le vendite
+    # il massimo di un ETF venduto non vale più: se viene ricomprato si riparte dal nuovo prezzo
+    state["peaks"] = {s: v for s, v in state.get("peaks", {}).items() if s in L.held()}
 
     real = api.positions_detail()
     prices = api.latest_prices(sorted(set(PARAMS.all_symbols) | set(L.holdings) | {"SPY"}))
     action = "già ribilanciato questo mese"
     if args.force or state.get("last_rebalance_month") != month:
-        action = rebalance(api, L, today, prices, real, args.dry_run)
-        if not args.dry_run:
+        action, ok = rebalance(api, L, today, prices, real, args.dry_run)
+        if ok and not args.dry_run:
             state.update(last_rebalance_month=month, last_rebalance_date=today, stopped=[])
     if stops:
         action += f"; stop scattati: {', '.join(stops)}"
